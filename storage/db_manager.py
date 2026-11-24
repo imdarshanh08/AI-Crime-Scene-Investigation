@@ -1588,11 +1588,13 @@ def update_acoustic_event_review(event_id: str, status: str, notes: str = "") ->
 # CAMERA BLIND-SPOT & COVERAGE GAPS
 # -------------------------------------------------------------
 
-def save_coverage_gaps(gaps: List[Dict[str, Any]]) -> int:
-    if not gaps:
-        return 0
+def save_coverage_gaps(gaps: List[Dict[str, Any]], replace_investigation: Optional[str] = None) -> int:
+    """Store coverage gaps. With replace_investigation, earlier results for that investigation are
+    replaced, so gaps from a previous (or corrected) audit do not linger."""
     now = _now()
     with get_db_connection() as conn:
+        if replace_investigation:
+            conn.execute("DELETE FROM camera_coverage_gaps WHERE investigation_id = ?", (replace_investigation,))
         for g in gaps:
             conn.execute("""
                 INSERT OR REPLACE INTO camera_coverage_gaps (

@@ -289,3 +289,8 @@ def wait_for(exam_ids: List[str], timeout: float = 600.0) -> None:
             return
         time.sleep(0.5)
     raise TimeoutError("examinations did not finish")
+
+
+def drain(timeout: float = 600.0) -> None:
+    """Wait until every queued examination has finished (single worker: a no-op task runs last)."""
+    _executor.submit(lambda: None).result(timeout=timeout)

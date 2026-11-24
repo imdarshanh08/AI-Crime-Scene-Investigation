@@ -55,3 +55,36 @@ def source(sid, camera, modality="CCTV", start="", location=""):
 
 def frame(rows):
     return pd.DataFrame(rows)
+
+
+_isolation = {}
+
+
+def isolate_real_database() -> None:
+    """For tests written against the live case database: work on a consistent temporary
+    copy so test writes never reach the investigator's real data."""
+    import sqlite3
+
+    tmp = Path(tempfile.mkdtemp(prefix="crime_ai_copy_"))
+    copy = tmp / "case_copy.db"
+    src = sqlite3.connect(str(db_manager.MASTER_DB_PATH))
+    dst = sqlite3.connect(str(copy))
+    try:
+        src.backup(dst)   # consistent snapshot, including WAL contents
+    finally:
+        dst.close()
+        src.close()
+    _isolation["orig"], _isolation["tmp"] = db_manager.MASTER_DB_PATH, tmp
+    db_manager.MASTER_DB_PATH = copy
+
+
+def restore_real_database() -> None:
+    try:
+        from services.forensics import examination as FX
+
+        FX.drain(timeout=600)  # background examinations must finish against the copy
+    except Exception:
+        pass
+    if "orig" in _isolation:
+        db_manager.MASTER_DB_PATH = _isolation.pop("orig")
+        shutil.rmtree(_isolation.pop("tmp"), ignore_errors=True)

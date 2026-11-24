@@ -6,12 +6,15 @@ and inter-camera unobserved transit gap analysis.
 
 from __future__ import annotations
 
+import html
+
+import altair as alt
 import pandas as pd
 import streamlit as st
 
-from services.forensics.coverage_analyzer import run_coverage_gap_audit
+from services.forensics.coverage_analyzer import coverage_timeline, run_coverage_gap_audit
 from storage.db_manager import get_all_sources, get_coverage_gaps
-from ui.theme import forensic_card, inject_theme, render_hero_header, render_html, status_badge
+from ui.theme import forensic_card, inject_theme, render_hero_header, render_html
 
 
 def render() -> None:
@@ -43,6 +46,33 @@ def render() -> None:
 
     gaps = get_coverage_gaps()
     sources = get_all_sources()
+
+    st.subheader("Recording coverage across cameras")
+    tl = coverage_timeline(sources)
+    if not tl["assessable"]:
+        st.info("No CCTV recording has a verified start time, so coverage across cameras cannot be placed on a clock. "
+                "Enter start times in Settings > Evidence sources.")
+    else:
+        w = pd.DataFrame([{"Camera": x["camera_id"], "Recording": x["source_name"], "start": x["start"], "end": x["end"]}
+                          for x in tl["windows"]])
+        chart = alt.Chart(w).mark_bar(height=16, cornerRadius=3, color="#3987e5").encode(
+            x=alt.X("start:T", title="Wall-clock time"), x2="end:T", y=alt.Y("Camera:N", title=None),
+            tooltip=["Camera", "Recording", alt.Tooltip("start:T", format="%H:%M:%S"),
+                     alt.Tooltip("end:T", format="%H:%M:%S")])
+        layers = chart
+        if tl["uncovered"]:
+            u = pd.DataFrame(tl["uncovered"])
+            layers = alt.Chart(u).mark_rect(color="#ef4444", opacity=0.18).encode(
+                x="start:T", x2="end:T", tooltip=[alt.Tooltip("seconds:Q", title="Seconds with no camera recording")]
+            ) + chart
+        st.altair_chart(layers.properties(height=40 + 26 * w["Camera"].nunique()).configure_view(strokeWidth=0)
+                        .configure(background="transparent")
+                        .configure_axis(labelColor="#94a3b8", titleColor="#94a3b8", gridColor="#1f2c42"),
+                        width="stretch")
+        un = sum(x["seconds"] for x in tl["uncovered"])
+        st.caption(f"Bars = verified recording windows; red bands = periods when no camera was recording "
+                   f"({un:.0f} s in total, {len(tl['uncovered'])} period(s)); {len(tl['overlaps'])} overlap(s). "
+                   "Only recordings with a verified start time are placed on the clock.")
 
     # High-level Surveillance Summary
     cams = {s.get("camera_id", "CAM-01") for s in sources}
@@ -92,12 +122,12 @@ def render() -> None:
         variant = "danger" if sev in ("HIGH", "CRITICAL") else ("warning" if sev == "MEDIUM" else "neutral")
         render_html(
             forensic_card(
-                f"EVIDENCE GAP: {g.get('gap_id')} [{g.get('camera_id')}]",
+                html.escape(f"EVIDENCE GAP: {g.get('gap_id')} [{g.get('camera_id')}]"),
                 f"""
                 <div style="font-family: monospace; font-size: 0.86rem; line-height: 1.6;">
                     <div><b>INTERVAL:</b> {float(g.get('start_sec', 0.0)):.2f}s &rarr; {float(g.get('end_sec', 0.0)):.2f}s</div>
-                    <div><b>CLASSIFICATION:</b> {g.get('gap_type')} &nbsp;|&nbsp; <b>SEVERITY:</b> {sev}</div>
-                    <div style="margin-top: 6px; color: #cbd5e1;"><b>FORENSIC NOTE:</b> {g.get('explanation')}</div>
+                    <div><b>CLASSIFICATION:</b> {html.escape(str(g.get('gap_type')))} &nbsp;|&nbsp; <b>SEVERITY:</b> {html.escape(str(sev))}</div>
+                    <div style="margin-top: 6px; color: #cbd5e1;"><b>FORENSIC NOTE:</b> {html.escape(str(g.get('explanation')))}</div>
                     <div style="margin-top: 8px; color: #38bdf8; font-weight: 600;">
                         ACTION REQUIRED: Verify secondary evidence (e.g. badge swipe logs, cell site records, witness statements) for this unobserved window.
                     </div>

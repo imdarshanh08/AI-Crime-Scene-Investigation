@@ -12,15 +12,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-import pandas as pd
-
 from storage.db_manager import (
-    get_all_observations_df,
     get_all_sources,
-    get_authenticity_reports,
-    get_coverage_gaps,
     log_investigator_action,
     save_coverage_gaps,
 )
@@ -41,122 +37,143 @@ class CoverageGap:
     investigation_id: str = "INV-2026-HQ-0941"
 
 
-def audit_source_continuity(sources: List[Dict[str, Any]]) -> List[CoverageGap]:
-    """Inspect registered video sources per camera to identify recording interruptions."""
-    gaps: List[CoverageGap] = []
+def _latest_exam(source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    try:
+        from storage import forensic_store
 
-    # Group sources by camera_id
+        ex = forensic_store.latest_for_hash(source.get("sha256_hash") or "")
+        return ex if ex and ex.get("status") == "COMPLETED" else None
+    except Exception:
+        return None
+
+
+def audit_source_continuity(sources: List[Dict[str, Any]]) -> List[CoverageGap]:
+    """Recording interruptions measured from real data only.
+
+    * Inside a recording: missing time (timestamp gaps) and blank/obstructed view, as
+      measured by the Digital Forensics Core examination of that file.
+    * Between recordings of the same camera: the real gap between one file's end and the
+      next file's verified start time. Without verified start times the gap is unknown
+      and is reported as not assessable, never estimated.
+    """
+    gaps: List[CoverageGap] = []
     cam_sources: Dict[str, List[Dict[str, Any]]] = {}
     for s in sources:
-        cam_id = s.get("camera_id", "CAM-01") or "CAM-01"
-        cam_sources.setdefault(cam_id, []).append(s)
+        if s.get("modality", "CCTV") != "CCTV":
+            continue
+        cam_sources.setdefault(s.get("camera_id") or "UNASSIGNED", []).append(s)
 
     for cam_id, s_list in cam_sources.items():
-        # Check authenticity reports for internal dropped frame clusters
         for s in s_list:
-            s_id = s["source_id"]
-            auth_reports = get_authenticity_reports(source_id=s_id)
-            if auth_reports:
-                rep = auth_reports[0]
-                pts_gaps = rep.get("pts_discontinuities", 0)
-                if pts_gaps > 0:
-                    dur = float(s.get("duration_seconds", 0.0) or 0.0)
-                    gaps.append(
-                        CoverageGap(
-                            gap_id=f"GAP-{cam_id}-{s_id[:6]}-PTS",
-                            camera_id=cam_id,
-                            source_id=s_id,
-                            start_sec=0.0,
-                            end_sec=dur,
-                            gap_type="STREAM_DISCONTINUITY",
-                            severity="MEDIUM" if pts_gaps < 5 else "HIGH",
-                            explanation=f"Camera {cam_id} video exhibits {pts_gaps} internal PTS packet discontinuities or missing frame intervals.",
-                        )
-                    )
+            ex = _latest_exam(s)
+            if not ex:
+                continue
+            from storage import forensic_store
 
-        # Check temporal coverage gaps between sequential recordings on same camera
-        # If recordings have known start times or durations
-        if len(s_list) > 1:
-            # Sort by recorded_start if available
-            sorted_s = sorted(s_list, key=lambda x: str(x.get("recorded_start", "") or x.get("upload_time", "")))
-            for idx in range(len(sorted_s) - 1):
-                cur = sorted_s[idx]
-                nxt = sorted_s[idx + 1]
-                cur_dur = float(cur.get("duration_seconds", 0.0) or 0.0)
-                # Flag potential recording restart interval
-                gaps.append(
-                    CoverageGap(
-                        gap_id=f"GAP-{cam_id}-INTER-{idx+1}",
-                        camera_id=cam_id,
-                        source_id=nxt["source_id"],
-                        start_sec=cur_dur,
-                        end_sec=cur_dur + 5.0,
-                        gap_type="RECORDING_FILE_INTERRUPTION",
-                        severity="LOW",
-                        explanation=f"Inter-file boundary between sequential recordings on {cam_id}. Unrecorded switchover gap.",
-                    )
-                )
+            findings = forensic_store.get_findings(ex["exam_id"])
+            for f in findings.itertuples():
+                if f.kind in ("PRESENTATION_GAP", "VIEW_OBSTRUCTED_OR_BLANK"):
+                    gaps.append(CoverageGap(
+                        gap_id=f"GAP-{s['source_id'][:6]}-{f.finding_id[-4:]}", camera_id=cam_id,
+                        source_id=s["source_id"], start_sec=round(float(f.t_start or 0), 2),
+                        end_sec=round(float(f.t_end or f.t_start or 0), 2),
+                        gap_type="RECORDING_OUTAGE" if f.kind == "PRESENTATION_GAP" else "BLACKOUT_FRAME_CLUSTER",
+                        severity="HIGH" if f.strength == "strong" else "MEDIUM",
+                        explanation=f"{f.explanation} (forensic examination {ex['exam_id']})"))
 
+        anchored = []
+        for s in s_list:
+            try:
+                start_dt = datetime.fromisoformat((s.get("recorded_start") or "").strip())
+            except ValueError:
+                continue
+            anchored.append((start_dt, s))
+        anchored.sort(key=lambda x: x[0])
+        for (a_start, a), (b_start, b) in zip(anchored, anchored[1:]):
+            a_end = a_start + timedelta(seconds=float(a.get("duration_seconds") or 0))
+            gap_s = (b_start - a_end).total_seconds()
+            if gap_s > 1.0:
+                gaps.append(CoverageGap(
+                    gap_id=f"GAP-{cam_id}-{a['source_id'][:6]}-{b['source_id'][:6]}", camera_id=cam_id,
+                    source_id=b["source_id"], start_sec=0.0, end_sec=round(gap_s, 2), gap_type="MISSING_COVERAGE",
+                    severity="HIGH" if gap_s >= 60 else "MEDIUM",
+                    explanation=(f"No recording from {cam_id} between {a_end:%Y-%m-%d %H:%M:%S} (end of "
+                                 f"{a['source_name']}) and {b_start:%H:%M:%S} (start of {b['source_name']}): "
+                                 f"{gap_s:.0f} s without footage. Footage that does not exist is not reconstructed.")))
+        unanchored = len(s_list) - len(anchored)
+        if len(s_list) > 1 and unanchored:
+            gaps.append(CoverageGap(
+                gap_id=f"GAP-{cam_id}-UNKNOWN", camera_id=cam_id, source_id="", start_sec=0.0, end_sec=0.0,
+                gap_type="NOT_ASSESSABLE", severity="LOW",
+                explanation=(f"{unanchored} of {len(s_list)} recordings from {cam_id} have no verified start time, so "
+                             "gaps between them cannot be measured. Enter start times in Settings.")))
     return gaps
 
 
+def coverage_timeline(sources: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Wall-clock coverage across cameras (anchored recordings only): windows, overlaps and uncovered periods."""
+    windows = []
+    for s in sources:
+        if s.get("modality", "CCTV") != "CCTV":
+            continue
+        try:
+            start = datetime.fromisoformat((s.get("recorded_start") or "").strip())
+        except ValueError:
+            continue
+        end = start + timedelta(seconds=float(s.get("duration_seconds") or 0))
+        windows.append({"camera_id": s.get("camera_id"), "source_name": s.get("source_name"), "start": start, "end": end})
+    if not windows:
+        return {"windows": [], "uncovered": [], "overlaps": [], "assessable": False}
+    windows.sort(key=lambda w: w["start"])
+    uncovered, overlaps = [], []
+    cur_end = windows[0]["end"]
+    for w in windows[1:]:
+        if w["start"] > cur_end:
+            uncovered.append({"start": cur_end, "end": w["start"], "seconds": (w["start"] - cur_end).total_seconds()})
+        elif w["start"] < cur_end:
+            overlaps.append({"start": w["start"], "end": min(cur_end, w["end"]),
+                             "seconds": (min(cur_end, w["end"]) - w["start"]).total_seconds()})
+        cur_end = max(cur_end, w["end"])
+    return {"windows": windows, "uncovered": uncovered, "overlaps": overlaps, "assessable": True}
+
+
 def audit_cross_camera_transit_gaps() -> List[CoverageGap]:
-    """Identify blind spots where tracked subjects disappear between camera FoVs."""
+    """Blind spots between cameras, from cross-camera associations whose timing is comparable.
+
+    Only associations not rejected by an investigator and with a measured hand-off gap
+    (both clocks verified) are used; times are never compared across unanchored recordings.
+    """
     gaps: List[CoverageGap] = []
-    obs_df = get_all_observations_df()
+    try:
+        from services.correlation.track_association import get_associations
 
-    if obs_df.empty or "track_id" not in obs_df.columns:
+        assoc = get_associations()
+    except Exception:
         return gaps
-
-    # Filter to tracked entities
-    tracked = obs_df[obs_df["track_id"] != "Untracked"].copy()
-    if tracked.empty:
+    if assoc.empty:
         return gaps
-
-    # Group tracks by entity track_id
-    grouped = tracked.groupby("track_id")
-    gap_idx = 1
-
-    for track_id, group in grouped:
-        cams = group["camera_id"].unique()
-        if len(cams) > 1:
-            # Multi-camera track: inspect handover intervals
-            sorted_group = group.sort_values("timestamp_seconds")
-            last_cam = None
-            last_exit_time = 0.0
-            last_source = ""
-
-            for _, row in sorted_group.iterrows():
-                cur_cam = row["camera_id"]
-                cur_time = float(row["timestamp_seconds"])
-                cur_source = str(row["source_id"])
-
-                if last_cam is not None and cur_cam != last_cam:
-                    transit_dur = cur_time - last_exit_time
-                    if transit_dur > 2.0:
-                        # Significant blind spot transit
-                        severity = "MEDIUM" if transit_dur < 15.0 else "HIGH"
-                        gaps.append(
-                            CoverageGap(
-                                gap_id=f"GAP-TRANSIT-{gap_idx:03d}",
-                                camera_id=f"{last_cam} -> {cur_cam}",
-                                source_id=cur_source,
-                                start_sec=round(last_exit_time, 2),
-                                end_sec=round(cur_time, 2),
-                                gap_type="UNMONITORED_TRANSIT",
-                                severity=severity,
-                                explanation=(
-                                    f"Subject [Track {track_id}] transitioned from {last_cam} to {cur_cam} with an "
-                                    f"unmonitored blind-spot interval of {transit_dur:.2f} seconds."
-                                ),
-                            )
-                        )
-                        gap_idx += 1
-
-                last_cam = cur_cam
-                last_exit_time = cur_time
-                last_source = cur_source
-
+    # Only links an investigator approved, or strong candidates, count as established hand-offs;
+    # unreviewed candidates are not evidence of a transit. One record per camera pair.
+    usable = assoc[(assoc["review_status"] != "Rejected")
+                   & ((assoc["review_status"] == "Approved") | (assoc["band"] == "Strong candidate"))
+                   & assoc["time_order"].isin(["a_before_b", "b_before_a"])]
+    pairs: Dict[tuple, List] = {}
+    for r in usable.itertuples():
+        first, second = (r.camera_a, r.camera_b) if r.time_order == "a_before_b" else (r.camera_b, r.camera_a)
+        pairs.setdefault((first, second), []).append(r)
+    for (first, second), rows in sorted(pairs.items()):
+        gaps_s = sorted(float(r.time_gap_seconds or 0) for r in rows)
+        shortest = gaps_s[0]
+        if shortest <= 2.0:
+            continue
+        approved = sum(1 for r in rows if r.review_status == "Approved")
+        gaps.append(CoverageGap(
+            gap_id=f"GAP-TRANSIT-{first}-{second}", camera_id=f"{first} -> {second}", source_id=rows[0].source_b,
+            start_sec=0.0, end_sec=round(shortest, 2), gap_type="UNMONITORED_TRANSIT",
+            severity="MEDIUM" if shortest < 15 else "HIGH",
+            explanation=(f"{len(rows)} cross-camera hand-off(s) from {first} to {second} ({approved} investigator-approved, "
+                         f"the rest strong re-ID candidates) take {shortest:.0f}-{gaps_s[-1]:.0f} s. For at least "
+                         f"{shortest:.0f} s between these cameras nothing is recorded.")))
     return gaps
 
 
@@ -174,7 +191,9 @@ def run_coverage_gap_audit(investigation_id: str = "INV-2026-HQ-0941") -> Dict[s
 
     # Save to SQLite
     gap_dicts = [asdict(g) for g in all_gaps]
-    save_coverage_gaps(gap_dicts)
+    for g in gap_dicts:
+        g["investigation_id"] = investigation_id
+    save_coverage_gaps(gap_dicts, replace_investigation=investigation_id)
 
     log_investigator_action(
         action="CAMERA_COVERAGE_AUDIT",

@@ -34,6 +34,18 @@ from services.protect.protect_engine import (
 from storage import db_manager
 
 
+from tests.helpers import isolate_real_database, restore_real_database  # noqa: E402
+
+
+def setUpModule():
+    # These tests rely on existing case records; run them on a copy so the real case is never modified.
+    isolate_real_database()
+
+
+def tearDownModule():
+    restore_real_database()
+
+
 class TestTraceAIPlatform(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
