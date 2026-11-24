@@ -155,6 +155,47 @@ def _timeline(findings: pd.DataFrame, duration: float, key: str) -> Optional[flo
         return None
 
 
+def _frame_examiner(ex: dict, findings: pd.DataFrame, duration: float, key: str) -> None:
+    """Extract a frame at any time (or at a finding) and enhance a copy of it."""
+    from services.forensics import frame_examiner as FE
+
+    if not Path(ex["file_path"]).is_file():
+        return
+    st.markdown("**Frame examiner**")
+    sus = findings[(findings["strength"] != "info") & findings["t_start"].notna()] if not findings.empty else findings
+    c1, c2 = st.columns([2, 1])
+    jump = {"(choose a time)": None}
+    jump.update({f"{fmt_time(r.t_start)} · {r.kind}": float(r.t_start) for r in sus.itertuples()})
+    pick = c2.selectbox("Jump to finding", list(jump), key=f"fe_jump_{key}")
+    default_t = jump[pick] if jump[pick] is not None else 0.0
+    t = c1.slider("Time (s)", 0.0, max(float(duration), 0.1), float(min(default_t, duration)), 0.04,
+                  key=f"fe_t_{key}_{pick}")
+    a1, a2, a3, a4 = st.columns(4)
+    adj = FE.Adjustments(
+        brightness=a1.slider("Brightness", -100, 100, 0, 5, key=f"fe_b_{key}"),
+        contrast=a2.slider("Contrast", 0.5, 3.0, 1.0, 0.1, key=f"fe_c_{key}"),
+        denoise=a3.slider("Denoise", 0, 15, 0, 1, key=f"fe_d_{key}"),
+        sharpen=a4.slider("Sharpen", 0.0, 3.0, 0.0, 0.1, key=f"fe_s_{key}"),
+        clahe=a1.toggle("Local contrast (dark scenes)", key=f"fe_cl_{key}"),
+        zoom=a2.slider("Enlarge", 1.0, 6.0, 1.0, 0.5, key=f"fe_z_{key}"),
+        zoom_x=a3.slider("Region X", 0.0, 1.0, 0.5, 0.01, key=f"fe_zx_{key}"),
+        zoom_y=a4.slider("Region Y", 0.0, 1.0, 0.5, 0.01, key=f"fe_zy_{key}"),
+    )
+    frame = FE.get_frame(ex["file_path"], t)
+    if frame is None:
+        st.caption("No frame could be decoded at that time.")
+        return
+    original_roi, _ = FE.roi(frame, adj)
+    enhanced = FE.enhance(frame, adj)
+    st.image(FE.side_by_side(original_roi.copy(), enhanced.copy())[:, :, ::-1], width="stretch",
+             caption=f"{fmt_time(t)}: original (left, nearest-neighbour scaled) vs enhanced copy (right). "
+                     "Enhancement can make details easier to see but cannot recover information the camera did not record.")
+    if st.button("Save enhanced copy (PNG with hashes)", key=f"fe_save_{key}", disabled=adj.is_identity()):
+        rec = FE.save_enhanced(ex["file_path"], ex["exam_id"], t, adj, enhanced, ex["sha256_at_intake"])
+        st.success(f"Saved {Path(rec['enhanced_path']).name} (SHA-256 {rec['enhanced_sha256'][:16]}...). "
+                   "The evidence video was not modified.")
+
+
 def render_exam_detail(exam_id: str, key: str = "") -> None:
     ex = store.get_examination(exam_id)
     if not ex:
@@ -218,6 +259,7 @@ def render_exam_detail(exam_id: str, key: str = "") -> None:
                 st.image(r.image_path, caption=f"{r.kind} at {fmt_time(r.t_start)} ({r.strength})", width="stretch")
         else:
             st.caption("No review frames (no suspicious findings).")
+        _frame_examiner(ex, findings, duration, key)
         spec = next((t["metrics"].get("spectrogram") for t in tests if t["test_key"] == "T08_audio"), "")
         if spec and Path(spec).is_file():
             st.image(spec, caption="Audio spectrogram (first 2 minutes)", width="stretch")

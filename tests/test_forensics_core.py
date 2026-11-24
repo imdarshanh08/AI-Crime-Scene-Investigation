@@ -184,3 +184,28 @@ class QueueAndReportTests(TempDatabaseCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrameExaminerTests(TempDatabaseCase):
+    def test_enhancement_is_on_a_copy_and_recorded(self):
+        from services.forensics import frame_examiner as FE
+
+        d = Path(tempfile.mkdtemp(prefix="fe_"))
+        try:
+            v = d / "v.mp4"
+            _write(v, list(range(FPS * 2)))
+            before = FX.sha256_file(v)
+            frame = FE.get_frame(str(v), 1.0)
+            self.assertEqual(frame.shape, (H, W, 3))
+            a = FE.Adjustments(brightness=30, contrast=1.5, sharpen=1.0, zoom=2.0)
+            out = FE.enhance(frame, a)
+            self.assertEqual(out.shape[:2], (H, W))          # region enlarged back to frame size
+            self.assertFalse(np.array_equal(out, frame))
+            rec = FE.save_enhanced(str(v), "FX-TEST", 1.0, a, out, before)
+            self.assertTrue(Path(rec["enhanced_path"]).is_file())
+            self.assertEqual(len(rec["enhanced_sha256"]), 64)
+            self.assertEqual(FX.sha256_file(v), before)       # evidence untouched
+            Path(rec["enhanced_path"]).unlink()
+            Path(rec["enhanced_path"]).with_suffix(".json").unlink()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
