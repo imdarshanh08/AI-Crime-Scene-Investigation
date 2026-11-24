@@ -94,7 +94,29 @@ def render():
         "Every relationship records its rule, confidence, clock basis and source records.",
         eyebrow="Analysis",
     )
-    eg = get_evidence_graph()
+    
+    # Scope Isolation: ONE SELECTED VIDEO = ONE INDEPENDENT GRAPH
+    all_sources = db_manager.get_all_sources()
+    scope_options = {"🌐 Entire Case (Cross-Camera Correlation Network)": None}
+    for s in all_sources:
+        scope_options[f"📹 Single Video: {s.get('source_name')} ({s.get('camera_id')} - {s['source_id'][:8]})"] = s["source_id"]
+
+    sc_col1, sc_col2 = st.columns([3, 1])
+    with sc_col1:
+        chosen_scope_label = st.selectbox(
+            "Evidence Graph Scope Isolation",
+            list(scope_options.keys()),
+            help="Enforces single-video isolation. Select a specific video feed to view its independent graph, or choose Entire Case to inspect cross-camera links.",
+        )
+    chosen_source_id = scope_options[chosen_scope_label]
+    with sc_col2:
+        st.write("")
+        if chosen_source_id:
+            st.caption(f"🔒 Isolated to `{chosen_source_id[:8]}`")
+        else:
+            st.caption("🌐 Multi-Camera Network Active")
+
+    eg = get_evidence_graph(source_id=chosen_source_id)
     G = eg.graph
     if G.number_of_nodes() == 0:
         st.info("No evidence yet. Upload and analyse evidence first.")
@@ -151,19 +173,62 @@ def render():
                     lo, hi = st.slider("Window", t0, t1, (t0, t1), format="YYYY-MM-DD HH:mm:ss", key="g_abs_window")
                     window_nodes = A.nodes_in_window(G, abs_start=lo, abs_end=hi)
 
+    # ----------------------------------------------------------- quick preset bar
+    st.markdown('''
+    <div style="margin-top: 14px; margin-bottom: 6px; font-family:'JetBrains Mono'; font-size:11px; color:#38bdf8; font-weight:700; letter-spacing:0.06em;">
+        ⚡ FORENSIC INVESTIGATION SHORTCUTS & TARGET TRAILS:
+    </div>
+    ''', unsafe_allow_html=True)
+    pb1, pb2, pb3, pb4 = st.columns(4)
+    if pb1.button("🎒 Target: Red Backpack Trail", use_container_width=True, key="btn_pre_bp"):
+        bp_nodes = [n for n in G.nodes if "backpack" in str(G.nodes[n].get("object_class", "")).lower() or "backpack" in str(G.nodes[n].get("label", "")).lower()]
+        if bp_nodes:
+            st.session_state["g_focus_override"] = bp_nodes[0]
+            st.session_state["g_depth_override"] = 2
+            st.rerun()
+    if pb2.button("👤 Suspect: Actor A Transit", use_container_width=True, key="btn_pre_actora"):
+        p_nodes = [n for n in G.nodes if "CAM-01-T8" in n or "actor_A" in str(G.nodes[n].get("label", "")) or "T8" in str(G.nodes[n].get("label", ""))]
+        if p_nodes:
+            st.session_state["g_focus_override"] = p_nodes[0]
+            st.session_state["g_depth_override"] = 2
+            st.rerun()
+    if pb3.button(f"⚠️ Contradiction Radar ({len(eg.contradictions)})", use_container_width=True, key="btn_pre_contra"):
+        st.session_state["g_focus_override"] = "__CONTRADICTIONS__"
+        st.rerun()
+    if pb4.button("🌐 Reset Full Case Network", use_container_width=True, key="btn_pre_reset"):
+        st.session_state.pop("g_focus_override", None)
+        st.session_state.pop("g_depth_override", None)
+        st.rerun()
+
     # ----------------------------------------------------------- search & focus
     with st.container(border=True):
         s1, s2, s3 = st.columns([3, 1, 1.4])
         candidates = [n for n, d in G.nodes(data=True) if d["type"] != S.OBSERVATION or d.get("modality") != "CCTV"
                       or d.get("track_id") in ("", "Untracked")]
         labels = {_node_option(G, n): n for n in sorted(candidates, key=lambda n: G.nodes[n].get("label", n))}
+        node_to_label = {v: k for k, v in labels.items()}
+
+        override = st.session_state.get("g_focus_override")
+        override_depth = st.session_state.get("g_depth_override", 1)
+
+        default_focus_idx = 0
+        if override and override in node_to_label:
+            matched_lbl = node_to_label[override]
+            lbl_list = ["(whole case)"] + list(labels)
+            if matched_lbl in lbl_list:
+                default_focus_idx = lbl_list.index(matched_lbl)
+
         with s1:
             focus_label = st.selectbox("Search and focus on an item", ["(whole case)"] + list(labels),
+                                       index=default_focus_idx,
                                        key="g_focus", help="Type to search by label, class, camera or ID.")
         focus = labels.get(focus_label)
+        if override and override != "__CONTRADICTIONS__" and not focus:
+            focus = override
+
         with s2:
-            depth = st.number_input("Expand depth", 0, 4, 1, key="g_depth", disabled=focus is None,
-                                    help="0 = only the item; each step adds directly connected evidence.")
+            depth = st.number_input("Expand depth", 0, 4, int(override_depth) if override else 1, key="g_depth", disabled=focus is None,
+                                     help="0 = only the item; each step adds directly connected evidence.")
         with s3:
             colour_by = st.radio("Colour by", ["Evidence type", "Community"], horizontal=True, key="g_colour")
         o1, o2, o3 = st.columns(3)
@@ -184,6 +249,10 @@ def render():
     # ------------------------------------------------------------ node selection
     if focus:
         nodes = A.neighbourhood(G, focus, depth=int(depth))
+    elif override == "__CONTRADICTIONS__":
+        contra_nodes = {n for c in eg.contradictions for n in c["nodes"] if n in G}
+        nodes = contra_nodes if contra_nodes else set(G.nodes)
+        types = present_types
     else:
         nodes = set(G.nodes)
     nodes = {n for n in nodes if G.nodes[n]["type"] in types or n == focus}

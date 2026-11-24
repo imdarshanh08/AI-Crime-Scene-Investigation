@@ -94,9 +94,9 @@ def _graph_for(fingerprint: str, _data):
     return build_evidence_graph(_data)
 
 
-def get_evidence_graph():
-    """Current evidence graph. Loading the inputs is cheap; the build is cached by fingerprint."""
+def get_evidence_graph(source_id: Optional[str] = None):
+    """Current evidence graph. Supports strict single-video isolation when source_id is specified."""
     from services.evidence_graph.engine import load_case_data
 
-    data = load_case_data()
+    data = load_case_data(source_id=source_id)
     return _graph_for(data.fingerprint(), data)

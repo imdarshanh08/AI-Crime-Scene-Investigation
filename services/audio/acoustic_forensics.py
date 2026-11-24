@@ -1,0 +1,285 @@
+"""Module 2: Advanced Acoustic Forensics & Sound Event Detection Engine.
+
+Provides deep forensic audio analytics beyond speech transcription:
+- PyAV 16 kHz stream demuxing
+- Mel-Spectrogram & Spectral feature extraction via torchaudio / numpy
+- Forensic impulse & transient detection (gunshot candidate, impact, shatter)
+- Tonal & periodic sound event classification (alarms, footsteps, door movement)
+- Spectrogram artifact visualization rendering
+- SQLite persistence in acoustic_events with Human-in-the-Loop review trail
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import av
+import cv2
+import numpy as np
+import torch
+import torchaudio
+
+from core.config import ACOUSTIC_DIR
+from storage.db_manager import (
+    get_acoustic_events,
+    log_investigator_action,
+    save_acoustic_events,
+    update_acoustic_event_review,
+)
+
+logger = logging.getLogger(__name__)
+ACOUSTIC_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def extract_audio_waveform(media_path: str, target_sr: int = 16000) -> Tuple[np.ndarray, int]:
+    """Decode audio stream from video or audio container to 16 kHz mono float32 waveform."""
+    path_obj = Path(media_path)
+    if not path_obj.exists():
+        raise FileNotFoundError(f"Media file not found: {media_path}")
+
+    container = av.open(str(path_obj))
+    if not container.streams.audio:
+        container.close()
+        return np.array([], dtype=np.float32), 0
+
+    stream = container.streams.audio[0]
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=target_sr)
+
+    chunks: List[np.ndarray] = []
+    for frame in container.decode(stream):
+        frame.pts = None
+        for resampled in resampler.resample(frame):
+            plane = resampled.to_ndarray()
+            chunks.append(plane.flatten())
+
+    container.close()
+    if not chunks:
+        return np.array([], dtype=np.float32), 0
+
+    waveform = np.concatenate(chunks).astype(np.float32)
+    return waveform, target_sr
+
+
+def render_spectrogram_image(waveform: np.ndarray, sr: int, output_path: Path) -> str:
+    """Compute Mel-Spectrogram using torchaudio and render an annotated high-resolution PNG."""
+    if len(waveform) < sr * 0.1:
+        return ""
+
+    tensor = torch.from_numpy(waveform).unsqueeze(0)
+    transform = torchaudio.transforms.MelSpectrogram(
+        sample_rate=sr,
+        n_fft=1024,
+        win_length=1024,
+        hop_length=256,
+        n_mels=80,
+        f_min=20.0,
+        f_max=sr // 2,
+    )
+    mel = transform(tensor).squeeze(0)  # Shape: (80, T)
+    log_mel = 10.0 * torch.log10(torch.clamp(mel, min=1e-5)).numpy()
+
+    # Normalize to 0-255 for cv2 colormap
+    norm = ((log_mel - log_mel.min()) / (log_mel.max() - log_mel.min() + 1e-6) * 255.0).astype(np.uint8)
+    # Flip vertically so low frequencies are at bottom
+    norm = np.flipud(norm)
+
+    # Resize to clear visual resolution
+    spec_w = max(600, min(1800, norm.shape[1] * 2))
+    spec_h = 320
+    resized = cv2.resize(norm, (spec_w, spec_h), interpolation=cv2.INTER_LINEAR)
+    heatmap = cv2.applyColorMap(resized, cv2.COLORMAP_INFERNO)
+
+    # Overlay forensic grid lines and labels
+    cv2.putText(
+        heatmap,
+        f"MEL-SPECTROGRAM FORENSICS | SR: {sr}Hz | DURATION: {len(waveform)/sr:.2f}s",
+        (15, 25),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.55,
+        (255, 255, 255),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.imwrite(str(output_path), heatmap)
+    return str(output_path)
+
+
+def detect_sound_events(
+    waveform: np.ndarray,
+    sr: int,
+    source_id: str,
+    investigation_id: str = "INV-2026-HQ-0941",
+) -> List[Dict[str, Any]]:
+    """Perform frame-wise acoustic signal processing to detect forensic sound events."""
+    events: List[Dict[str, Any]] = []
+    if len(waveform) < sr * 0.2:
+        return events
+
+    duration = len(waveform) / sr
+    frame_size = int(sr * 0.05)  # 50ms
+    hop_size = int(sr * 0.025)   # 25ms
+    num_frames = (len(waveform) - frame_size) // hop_size
+
+    if num_frames <= 0:
+        return events
+
+    # Feature buffers
+    rms = np.zeros(num_frames, dtype=np.float32)
+    zcr = np.zeros(num_frames, dtype=np.float32)
+    centroids = np.zeros(num_frames, dtype=np.float32)
+
+    # Precompute FFT frequencies
+    freqs = np.fft.rfftfreq(frame_size, d=1.0 / sr)
+
+    for i in range(num_frames):
+        start = i * hop_size
+        frame = waveform[start : start + frame_size]
+        # RMS Energy
+        rms[i] = float(np.sqrt(np.mean(frame**2) + 1e-9))
+        # Zero-Crossing Rate
+        zcr[i] = float(np.mean(np.abs(np.diff(np.sign(frame + 1e-9)))) / 2.0)
+        # Spectral Centroid
+        mag = np.abs(np.fft.rfft(frame * np.hanning(frame_size)))
+        sum_mag = np.sum(mag) + 1e-9
+        centroids[i] = float(np.sum(freqs * mag) / sum_mag)
+
+    mean_rms = float(np.mean(rms))
+    std_rms = float(np.std(rms))
+    noise_floor_db = float(20 * np.log10(max(mean_rms, 1e-5)))
+
+    # Track baseline ambient event
+    events.append({
+        "event_id": f"AC-{source_id[:6]}-AMB",
+        "investigation_id": investigation_id,
+        "source_id": source_id,
+        "start_sec": 0.0,
+        "end_sec": round(duration, 2),
+        "event_label": "AMBIENT_NOISE_FLOOR",
+        "confidence": 0.95,
+        "is_impulse": 0,
+        "spectral_summary": f"Mean RMS: {mean_rms:.4f}, Noise Floor: {noise_floor_db:.1f} dBFS, Centroid: {float(np.mean(centroids)):.0f} Hz",
+        "review_status": "Approved",
+        "reviewer_notes": "Automated baseline acoustic noise environment",
+    })
+
+    # Peak & transient detection
+    threshold = mean_rms + 2.5 * std_rms
+    event_counter = 1
+    i = 0
+
+    while i < num_frames:
+        if rms[i] > threshold and rms[i] > 0.02:
+            start_frame = i
+            peak_val = rms[i]
+            peak_idx = i
+
+            while i < num_frames and rms[i] > (mean_rms + 1.0 * std_rms):
+                if rms[i] > peak_val:
+                    peak_val = rms[i]
+                    peak_idx = i
+                i += 1
+
+            end_frame = i
+            event_dur = (end_frame - start_frame) * 0.025
+            start_sec = round(start_frame * 0.025, 2)
+            end_sec = round(max(start_sec + 0.1, end_frame * 0.025), 2)
+
+            avg_centroid = float(np.mean(centroids[start_frame:end_frame]))
+            avg_zcr = float(np.mean(zcr[start_frame:end_frame]))
+            rise_time_ms = (peak_idx - start_frame) * 25.0
+
+            # Classification heuristics
+            label = "UNCLASSIFIED_ACOUSTIC_TRANSIENT"
+            is_impulse = 0
+            conf = 0.65
+
+            if rise_time_ms <= 25.0 and peak_val / (mean_rms + 1e-5) > 6.0 and event_dur < 0.4:
+                # Impulse characteristic
+                is_impulse = 1
+                if avg_centroid > 2800:
+                    label = "GLASS_BREAK_OR_SHATTER_CANDIDATE"
+                    conf = 0.78
+                elif avg_centroid < 1200:
+                    label = "GUNSHOT_OR_HIGH_ENERGY_IMPULSE_CANDIDATE"
+                    conf = 0.75
+                else:
+                    label = "IMPACT_OR_PERCUSSIVE_STRIKE"
+                    conf = 0.72
+            elif avg_centroid < 350 and event_dur > 0.3:
+                label = "DOOR_OR_HEAVY_MECHANICAL_CLOSURE"
+                conf = 0.70
+            elif avg_centroid > 2400 and avg_zcr > 0.25 and event_dur > 0.8:
+                label = "ALARM_OR_SIREN_TONAL_EVENT"
+                conf = 0.82
+            elif 100 < avg_centroid < 600 and event_dur < 0.3:
+                label = "FOOTSTEP_THUD_CANDIDATE"
+                conf = 0.68
+
+            events.append({
+                "event_id": f"AC-{source_id[:6]}-{event_counter:03d}",
+                "investigation_id": investigation_id,
+                "source_id": source_id,
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "event_label": label,
+                "confidence": round(conf, 2),
+                "is_impulse": is_impulse,
+                "spectral_summary": (
+                    f"Peak RMS: {peak_val:.3f}, Rise: {rise_time_ms:.1f}ms, "
+                    f"Centroid: {avg_centroid:.0f}Hz, ZCR: {avg_zcr:.2f}"
+                ),
+                "review_status": "Pending",
+                "reviewer_notes": "",
+            })
+            event_counter += 1
+        else:
+            i += 1
+
+    return events
+
+
+def run_acoustic_forensic_audit(
+    media_path: str,
+    source_id: str,
+    investigation_id: str = "INV-2026-HQ-0941",
+) -> Dict[str, Any]:
+    """Execute complete acoustic forensic pipeline on media evidence."""
+    waveform, sr = extract_audio_waveform(media_path, target_sr=16000)
+
+    if len(waveform) == 0:
+        return {
+            "source_id": source_id,
+            "has_audio": False,
+            "events_detected": 0,
+            "spectrogram_path": "",
+            "message": "No decodeable audio stream present in evidence file.",
+        }
+
+    # Render Spectrogram Image
+    spec_path = ACOUSTIC_DIR / f"{source_id}_spectrogram.png"
+    render_spectrogram_image(waveform, sr, spec_path)
+
+    # Detect sound events
+    events = detect_sound_events(waveform, sr, source_id, investigation_id)
+
+    # Save to SQLite
+    save_acoustic_events(events)
+
+    log_investigator_action(
+        action="ACOUSTIC_FORENSIC_ANALYSIS",
+        entity_type="AcousticForensics",
+        entity_id=source_id,
+        details=f"Analyzed {len(waveform)/sr:.2f}s audio: {len(events)} events detected",
+    )
+
+    return {
+        "source_id": source_id,
+        "has_audio": True,
+        "duration_sec": round(len(waveform) / sr, 2),
+        "events_detected": len(events),
+        "spectrogram_path": str(spec_path),
+        "events": events,
+    }
+

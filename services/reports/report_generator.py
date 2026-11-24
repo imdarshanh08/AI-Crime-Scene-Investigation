@@ -638,6 +638,46 @@ def generate_pdf_report(
                                    "conflicts).", body_style))
         story.append(Spacer(1, 4 * mm))
 
+    # Measured system accuracy (so the reader can weigh the AI findings above)
+    try:
+        from evaluation.results import latest as _latest
+
+        eval_rows = []
+        det = _latest("detection")
+        if det:
+            m = det["metrics"]
+            eval_rows.append(["Object detection", det["dataset"].get("name", ""),
+                              f"precision {m['precision']:.1%}, recall {m['recall']:.1%}, mAP@0.5 {m['mAP50']:.1%}",
+                              det["measured_at"][:10]])
+        rid = _latest("reid")
+        if rid and "osnet" in rid["metrics"]["summary"]:
+            o, h = rid["metrics"]["summary"]["osnet"], rid["metrics"]["summary"].get("colour_histogram", {})
+            eval_rows.append(["Cross-camera appearance matching", rid["dataset"].get("name", ""),
+                              f"OSNet rank-1 {o['rank1']:.1%}, mAP {o['mAP']:.1%} "
+                              f"(colour-histogram baseline rank-1 {h.get('rank1', 0):.1%})", rid["measured_at"][:10]])
+        perf = _latest("performance")
+        if perf:
+            eval_rows.append(["Processing speed", perf["dataset"].get("name", ""),
+                              f"{perf['metrics']['overall_processing_fps']} frames/s", perf["measured_at"][:10]])
+        scen = _latest("scenario")
+        if scen:
+            a = scen["metrics"]["association"]["methods"]["reid_any"]
+            eval_rows.append(["End-to-end on this case's labelled footage", f"{scen['dataset'].get('labelled_tracks')} labelled tracks",
+                              f"association precision {a['precision'] if a['precision'] is not None else 'n/a'}, "
+                              f"recall {a['recall'] if a['recall'] is not None else 'n/a'}", scen["measured_at"][:10]])
+        story.append(Paragraph("Measured System Accuracy", section_heading))
+        if eval_rows:
+            story.append(_table(["Component", "Dataset", "Result", "Measured"], eval_rows,
+                                [40 * mm, 45 * mm, 69 * mm, 20 * mm]))
+            if not scen:
+                story.append(Paragraph("End-to-end accuracy on this case's own footage has not been measured "
+                                       "(no ground-truth labels).", disclaimer_style))
+        else:
+            story.append(Paragraph("No measured accuracy results are available.", body_style))
+        story.append(Spacer(1, 4 * mm))
+    except Exception:  # evaluation results are optional; never block a report
+        pass
+
     # 10. Investigator audit trail
     if audit_logs_df is not None and not audit_logs_df.empty:
         story.append(Paragraph("10. Investigator Audit Trail (most recent first)", section_heading))

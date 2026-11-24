@@ -10,9 +10,12 @@ Handles persistent storage of:
 """
 
 import hashlib
+import json
 import re
 import sqlite3
+import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -184,9 +187,709 @@ def _migration_3_relationship_indexes(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migration_4_association_and_ground_truth(conn: sqlite3.Connection) -> None:
+    """Appearance embeddings, track-level cross-camera associations, camera transit
+    constraints, and investigator ground-truth labels used for evaluation."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS track_embeddings (
+            source_id TEXT NOT NULL,
+            track_id TEXT NOT NULL,
+            backbone TEXT NOT NULL,
+            n_crops INTEGER NOT NULL,
+            raw_crops INTEGER NOT NULL DEFAULT 0,
+            vector BLOB NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (source_id, track_id, backbone)
+        );
+
+        CREATE TABLE IF NOT EXISTS track_associations (
+            association_id TEXT PRIMARY KEY,
+            source_a TEXT NOT NULL, track_a TEXT NOT NULL, camera_a TEXT,
+            source_b TEXT NOT NULL, track_b TEXT NOT NULL, camera_b TEXT,
+            object_class TEXT,
+            appearance_similarity REAL,
+            colour_similarity REAL,
+            backbone TEXT,
+            time_order TEXT,              -- a_before_b | b_before_a | overlaps | unknown
+            time_gap_seconds REAL,
+            time_basis TEXT,              -- anchored | shared-clock | ''
+            transit_ok INTEGER,           -- 1 within window, 0 outside, NULL unknown
+            band TEXT NOT NULL,           -- Strong candidate | Needs review | Timing conflict
+            reasoning TEXT NOT NULL,
+            review_status TEXT NOT NULL DEFAULT 'Pending',
+            reviewer_notes TEXT DEFAULT '',
+            reviewed_at TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_assoc_status ON track_associations(review_status);
+
+        CREATE TABLE IF NOT EXISTS camera_transitions (
+            camera_a TEXT NOT NULL,
+            camera_b TEXT NOT NULL,
+            min_seconds REAL NOT NULL DEFAULT 0,
+            max_seconds REAL NOT NULL,
+            overlapping_views INTEGER NOT NULL DEFAULT 0,
+            notes TEXT DEFAULT '',
+            PRIMARY KEY (camera_a, camera_b)
+        );
+
+        CREATE TABLE IF NOT EXISTS gt_track_labels (
+            source_id TEXT NOT NULL,
+            track_id TEXT NOT NULL,
+            gt_identity TEXT,             -- NULL = not a real target (false positive)
+            labelled_at TEXT NOT NULL,
+            PRIMARY KEY (source_id, track_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS gt_appearances (
+            gt_identity TEXT NOT NULL,
+            camera_id TEXT NOT NULL,
+            t_start REAL,
+            t_end REAL,
+            notes TEXT DEFAULT '',
+            PRIMARY KEY (gt_identity, camera_id)
+        );
+    """)
+
+
+def _migration_5_merge_duplicate_detections(conn: sqlite3.Connection) -> None:
+    """Merge observations that are the same detection stored twice by earlier re-runs.
+
+    Before the tracker-state fix, re-running a video renumbered its tracks, and because
+    the observation ID embedded the track number the second run was stored alongside
+    the first. For each duplicate group (same source, timestamp, class and box) the
+    newest row is kept (its track numbers come from one tracker run); an investigator
+    decision on any copy is carried over and references are redirected. A backup of
+    the database is written first and the merge is audit-logged.
+    """
+    groups = conn.execute(
+        "SELECT source_id, timestamp_seconds, object_class, bounding_box, COUNT(*) AS n FROM observations "
+        "WHERE modality IN ('CCTV', 'Photo') AND COALESCE(bounding_box, '') != '' "
+        "GROUP BY source_id, timestamp_seconds, object_class, bounding_box HAVING COUNT(*) > 1"
+    ).fetchall()
+    if not groups:
+        return
+    backup_dir = MASTER_DB_PATH.parent / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup = backup_dir / f"pre_migration_5_{stamp}.db"
+    conn.commit()
+    dest = sqlite3.connect(str(backup))
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+
+    removed = 0
+    for g in groups:
+        rows = conn.execute(
+            "SELECT * FROM observations WHERE source_id = ? AND timestamp_seconds IS ? AND object_class = ? "
+            "AND bounding_box = ? ORDER BY created_at DESC, observation_id",
+            (g["source_id"], g["timestamp_seconds"], g["object_class"], g["bounding_box"]),
+        ).fetchall()
+        keep, drop = rows[0], rows[1:]
+        reviewed = next((r for r in rows if (r["review_status"] or "Pending") != "Pending"), None)
+        if reviewed is not None and reviewed["observation_id"] != keep["observation_id"]:
+            conn.execute(
+                "UPDATE observations SET review_status = ?, review_notes = ?, reviewed_at = ? WHERE observation_id = ?",
+                (reviewed["review_status"], reviewed["review_notes"], reviewed["reviewed_at"], keep["observation_id"]),
+            )
+        for d in drop:
+            old, new = d["observation_id"], keep["observation_id"]
+            conn.execute("UPDATE graph_relationships SET source_observation = ? WHERE source_observation = ?", (new, old))
+            conn.execute("UPDATE graph_relationships SET target_observation = ? WHERE target_observation = ?", (new, old))
+            conn.execute("UPDATE observation_reviews SET observation_id = ? WHERE observation_id = ?", (new, old))
+            conn.execute("DELETE FROM observations WHERE observation_id = ?", (old,))
+            removed += 1
+    conn.execute(
+        "INSERT INTO audit_logs (action, entity_type, entity_id, details, timestamp) "
+        "VALUES ('Duplicate detections merged', 'Observation', 'MIGRATION-5', ?, ?)",
+        (f"{removed} duplicate row(s) in {len(groups)} group(s) merged; backup {backup.name}", _now()),
+    )
+
+
+def _migration_6_trace_ai_2_0(conn: sqlite3.Connection) -> None:
+    """TRACE-AI 2.0 schema: Investigations, Media Authenticity, Acoustic Forensics,
+    Camera Coverage Gaps, Hypotheses, Enhanced Media, Document Artifacts."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS investigations (
+            investigation_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            case_number TEXT NOT NULL,
+            lead_investigator TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            status TEXT DEFAULT 'Active',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        INSERT OR IGNORE INTO investigations 
+        (investigation_id, title, case_number, lead_investigator, description, status, created_at, updated_at)
+        VALUES ('INV-2026-HQ-0941', 'OPERATION TRACE: Multi-Camera CCTV Forensics', 'CR-2026-0941', 'Senior Digital Forensics Detective', 'Multi-camera incident reconstruction and evidence linking case', 'Active', '2026-11-06 10:30:00', '2026-11-19 15:30:00')
+    """)
+
+    sources_cols = {r["name"] for r in conn.execute("PRAGMA table_info(evidence_sources)").fetchall()}
+    if "investigation_id" not in sources_cols:
+        conn.execute("ALTER TABLE evidence_sources ADD COLUMN investigation_id TEXT DEFAULT 'INV-2026-HQ-0941'")
+        conn.execute("UPDATE evidence_sources SET investigation_id = 'INV-2026-HQ-0941' WHERE investigation_id IS NULL OR investigation_id = ''")
+
+    obs_cols = {r["name"] for r in conn.execute("PRAGMA table_info(observations)").fetchall()}
+    if "investigation_id" not in obs_cols:
+        conn.execute("ALTER TABLE observations ADD COLUMN investigation_id TEXT DEFAULT 'INV-2026-HQ-0941'")
+        conn.execute("UPDATE observations SET investigation_id = 'INV-2026-HQ-0941' WHERE investigation_id IS NULL OR investigation_id = ''")
+
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS media_authenticity_reports (
+            report_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            source_id TEXT NOT NULL,
+            anomaly_score REAL NOT NULL,
+            duplicate_frames INTEGER NOT NULL,
+            pts_discontinuities INTEGER NOT NULL,
+            compression_shifts INTEGER NOT NULL,
+            motion_anomalies INTEGER NOT NULL,
+            total_frames INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_auth_source ON media_authenticity_reports(source_id);
+
+        CREATE TABLE IF NOT EXISTS media_authenticity_anomalies (
+            anomaly_id TEXT PRIMARY KEY,
+            report_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            frame_idx INTEGER NOT NULL,
+            timestamp_sec REAL NOT NULL,
+            anomaly_type TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            metric_value REAL NOT NULL,
+            explanation TEXT NOT NULL,
+            preview_path TEXT DEFAULT '',
+            FOREIGN KEY (report_id) REFERENCES media_authenticity_reports(report_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_anomaly_report ON media_authenticity_anomalies(report_id);
+
+        CREATE TABLE IF NOT EXISTS acoustic_events (
+            event_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            source_id TEXT NOT NULL,
+            start_sec REAL NOT NULL,
+            end_sec REAL NOT NULL,
+            event_label TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            is_impulse INTEGER DEFAULT 0,
+            spectral_summary TEXT DEFAULT '',
+            review_status TEXT DEFAULT 'Pending',
+            reviewer_notes TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_acoustic_source ON acoustic_events(source_id);
+
+        CREATE TABLE IF NOT EXISTS camera_coverage_gaps (
+            gap_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            camera_id TEXT NOT NULL,
+            source_id TEXT DEFAULT '',
+            start_sec REAL NOT NULL,
+            end_sec REAL NOT NULL,
+            gap_type TEXT NOT NULL,
+            explanation TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gap_cam ON camera_coverage_gaps(camera_id);
+
+        CREATE TABLE IF NOT EXISTS hypotheses (
+            hypothesis_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            author TEXT NOT NULL,
+            status TEXT DEFAULT 'Active',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (investigation_id) REFERENCES investigations(investigation_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS hypothesis_evidence (
+            link_id TEXT PRIMARY KEY,
+            hypothesis_id TEXT NOT NULL,
+            evidence_id TEXT NOT NULL,
+            evidence_type TEXT NOT NULL,
+            stance TEXT NOT NULL,
+            relevance_score REAL NOT NULL,
+            explanation TEXT NOT NULL,
+            verified INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (hypothesis_id) REFERENCES hypotheses(hypothesis_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_hyp_link ON hypothesis_evidence(hypothesis_id);
+
+        CREATE TABLE IF NOT EXISTS enhanced_media (
+            enhancement_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            source_id TEXT NOT NULL,
+            original_path TEXT NOT NULL,
+            enhanced_path TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            method_name TEXT NOT NULL,
+            parameters_json TEXT NOT NULL,
+            original_sha256 TEXT NOT NULL,
+            enhanced_sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            notes TEXT DEFAULT '',
+            FOREIGN KEY (source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS document_artifacts (
+            artifact_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            source_id TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            extracted_text TEXT NOT NULL,
+            entity_type TEXT DEFAULT 'Document',
+            entities_json TEXT DEFAULT '{}',
+            metadata_json TEXT DEFAULT '{}',
+            confidence REAL NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_source ON document_artifacts(source_id);
+    """)
+
+
+def _migration_7_find_and_protect_workspaces(conn: sqlite3.Connection) -> None:
+    """TRACE-AI Platform Expansion: FIND and PROTECT workspaces schema."""
+    conn.executescript("""
+        -- FIND WORKSPACE TABLES
+        CREATE TABLE IF NOT EXISTS find_sessions (
+            session_id TEXT PRIMARY KEY,
+            environment TEXT NOT NULL,  -- 'HOME', 'SHOP'
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            status TEXT DEFAULT 'Active'
+        );
+
+        CREATE TABLE IF NOT EXISTS find_searches (
+            search_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            environment TEXT NOT NULL,
+            target_object_query TEXT NOT NULL,
+            source_video_id TEXT NOT NULL,
+            camera_id TEXT DEFAULT 'CAM-01',
+            status TEXT DEFAULT 'Completed',
+            total_appearances INTEGER DEFAULT 0,
+            first_seen_sec REAL,
+            last_seen_sec REAL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES find_sessions(session_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_find_searches_sess ON find_searches(session_id);
+
+        CREATE TABLE IF NOT EXISTS find_appearances (
+            appearance_id TEXT PRIMARY KEY,
+            search_id TEXT NOT NULL,
+            source_video_id TEXT NOT NULL,
+            camera_id TEXT NOT NULL,
+            frame_idx INTEGER NOT NULL,
+            timestamp_sec REAL NOT NULL,
+            object_class TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            bbox_json TEXT DEFAULT '[]',
+            tracking_id TEXT DEFAULT 'Untracked',
+            crop_path TEXT DEFAULT '',
+            is_last_appearance INTEGER DEFAULT 0,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (search_id) REFERENCES find_searches(search_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_find_appearances_search ON find_appearances(search_id);
+        CREATE INDEX IF NOT EXISTS idx_find_appearances_time ON find_appearances(timestamp_sec);
+
+        -- PROTECT WORKSPACE TABLES
+        CREATE TABLE IF NOT EXISTS protect_cameras (
+            camera_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            location TEXT NOT NULL,
+            rtsp_url TEXT NOT NULL,
+            is_live INTEGER DEFAULT 0,
+            is_active INTEGER DEFAULT 1,
+            health_status TEXT DEFAULT 'ONLINE',  -- 'ONLINE', 'DISCONNECTED', 'INTERRUPTED', 'DEGRADED'
+            last_frame_time TEXT DEFAULT '',
+            fps REAL DEFAULT 25.0,
+            resolution TEXT DEFAULT '1920x1080',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS protect_rules (
+            rule_id TEXT PRIMARY KEY,
+            camera_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            rule_type TEXT NOT NULL, -- 'ZONE_INTRUSION', 'LINE_CROSS', 'DWELL_TIME', 'SCHEDULE_ENTRY', 'ACOUSTIC_IMPULSE'
+            parameters_json TEXT NOT NULL DEFAULT '{}',
+            priority TEXT NOT NULL DEFAULT 'MEDIUM', -- 'HIGH', 'MEDIUM', 'INFORMATIONAL'
+            is_enabled INTEGER DEFAULT 1,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS protect_events (
+            event_id TEXT PRIMARY KEY,
+            camera_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            visual_observation_id TEXT DEFAULT '',
+            acoustic_event_id TEXT DEFAULT '',
+            timestamp_str TEXT NOT NULL,
+            timestamp_sec REAL NOT NULL,
+            confidence REAL NOT NULL,
+            multimodal_correlated INTEGER DEFAULT 0,
+            details TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS protect_alerts (
+            alert_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL,
+            camera_id TEXT NOT NULL,
+            rule_id TEXT DEFAULT '',
+            priority TEXT NOT NULL, -- 'HIGH', 'MEDIUM', 'INFORMATIONAL'
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            timestamp_str TEXT NOT NULL,
+            timestamp_sec REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'NEW', -- 'NEW', 'ACKNOWLEDGED', 'UNDER_REVIEW', 'FALSE_POSITIVE', 'RESOLVED'
+            snapshot_path TEXT DEFAULT '',
+            clip_path TEXT DEFAULT '',
+            audio_path TEXT DEFAULT '',
+            reviewer_notes TEXT DEFAULT '',
+            investigation_id TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protect_alert_status ON protect_alerts(status);
+        CREATE INDEX IF NOT EXISTS idx_protect_alert_cam ON protect_alerts(camera_id);
+
+        CREATE TABLE IF NOT EXISTS protect_notifications (
+            notification_id TEXT PRIMARY KEY,
+            alert_id TEXT NOT NULL,
+            channel TEXT NOT NULL, -- 'IN_APP', 'BROWSER', 'WEBHOOK', 'EMAIL'
+            recipient TEXT NOT NULL,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            delivery_status TEXT NOT NULL DEFAULT 'DELIVERED', -- 'DELIVERED', 'FAILED', 'PENDING'
+            sent_at TEXT NOT NULL,
+            FOREIGN KEY (alert_id) REFERENCES protect_alerts(alert_id) ON DELETE CASCADE
+        );
+    """)
+
+    # Seed default sample protect cameras if empty
+    cam_count = conn.execute("SELECT COUNT(*) FROM protect_cameras").fetchone()[0]
+    if cam_count == 0:
+        now_str = _now()
+        conn.executemany("""
+            INSERT INTO protect_cameras (camera_id, name, location, rtsp_url, is_live, is_active, health_status, last_frame_time, fps, resolution, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, [
+            ("CAM-LIVE-01", "Front Entrance & Porch", "Zone 1 - Main Gate", "rtsp://demo:stream@192.168.1.101:554/live", 1, 1, "DEMO (Unverified)", now_str, 25.0, "1920x1080", now_str, now_str),
+            ("CAM-LIVE-02", "Side Alley & Fire Exit", "Zone 2 - West Perimeter", "rtsp://demo:stream@192.168.1.102:554/live", 1, 1, "DEMO (Unverified)", now_str, 25.0, "1920x1080", now_str, now_str),
+            ("CAM-LIVE-03", "Backyard & Rear Entry", "Zone 3 - Rear Courtyard", "rtsp://demo:stream@192.168.1.103:554/live", 0, 1, "OFFLINE (Unreachable)", now_str, 20.0, "1280x720", now_str, now_str),
+            ("CAM-SIM-01", "Simulated CCTV Channel 01", "Zone 1 - Main Perimeter", "sim://cctv-channel-1", 0, 1, "ONLINE", now_str, 25.0, "1920x1080", now_str, now_str),
+        ])
+        conn.executemany("""
+            INSERT INTO protect_rules (rule_id, camera_id, name, rule_type, parameters_json, priority, is_enabled, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, [
+            ("RULE-01", "CAM-LIVE-01", "Late Night Entry Detection", "SCHEDULE_ENTRY", '{"start_hour": 23, "end_hour": 5, "target_classes": ["person", "car"]}', "HIGH", 1, now_str),
+            ("RULE-02", "CAM-LIVE-02", "Restricted Fire Exit Intrusion", "ZONE_INTRUSION", '{"zone_coords": [[100, 150], [500, 150], [500, 400], [100, 400]], "dwell_sec": 3.0}', "HIGH", 1, now_str),
+            ("RULE-03", "CAM-LIVE-01", "Impulse Acoustic Shock Alert", "ACOUSTIC_IMPULSE", '{"min_confidence": 0.70, "labels": ["gunshot", "glass_break", "impact"]}', "HIGH", 1, now_str),
+            ("RULE-SIM-01", "CAM-SIM-01", "Simulated Intrusion Zone Detection", "ZONE_INTRUSION", '{"zone_coords": [[50, 50], [550, 50], [550, 450], [50, 450]], "dwell_sec": 1.0, "target_classes": ["person", "car", "motorcycle", "bicycle", "backpack"]}', "HIGH", 1, now_str),
+        ])
+
+
+def _migration_8_find_and_protect_footage(conn: sqlite3.Connection) -> None:
+    """TRACE-AI Platform: Dedicated footage management for FIND environments and PROTECT simulation."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS find_footage (
+            footage_id TEXT PRIMARY KEY,
+            environment TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            file_size_mb REAL NOT NULL,
+            duration_sec REAL DEFAULT 0.0,
+            camera_id TEXT DEFAULT 'CAM-01',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_find_footage_env ON find_footage(environment);
+
+        CREATE TABLE IF NOT EXISTS protect_sim_footage (
+            sim_footage_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            file_size_mb REAL NOT NULL,
+            duration_sec REAL DEFAULT 0.0,
+            camera_id TEXT DEFAULT 'CAM-SIM-01',
+            created_at TEXT NOT NULL
+        );
+    """)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(find_searches)").fetchall()}
+    if "reference_image_path" not in cols:
+        conn.execute("ALTER TABLE find_searches ADD COLUMN reference_image_path TEXT")
+
+    # Metadata columns for exhaustive recording auditing
+    for col_name, col_type in [
+        ("recording_name", "TEXT DEFAULT ''"),
+        ("start_sec", "REAL DEFAULT 0.0"),
+        ("end_sec", "REAL DEFAULT 0.0"),
+        ("duration_sec", "REAL DEFAULT 0.0"),
+        ("analyzed_duration_sec", "REAL DEFAULT 0.0"),
+        ("frames_analyzed", "INTEGER DEFAULT 0"),
+        ("frames_total", "INTEGER DEFAULT 0"),
+        ("frames_skipped", "INTEGER DEFAULT 0"),
+        ("analysis_status", "TEXT DEFAULT 'COMPLETED'"),
+    ]:
+        if col_name not in cols:
+            try:
+                conn.execute(f"ALTER TABLE find_searches ADD COLUMN {col_name} {col_type}")
+            except Exception:
+                pass
+
+    # Normalize demo cameras to unverified if offline
+    try:
+        conn.execute("UPDATE protect_cameras SET health_status = 'DEMO (Unverified)' WHERE health_status = 'ONLINE' AND rtsp_url LIKE '%demo%'")
+    except Exception:
+        pass
+
+
+def _migration_9_search_audit_metadata(conn: sqlite3.Connection) -> None:
+    """TRACE-AI Platform: Exhaustive recording audit metadata and RTSP camera status normalization."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(find_searches)").fetchall()}
+    for col_name, col_type in [
+        ("recording_name", "TEXT DEFAULT ''"),
+        ("start_sec", "REAL DEFAULT 0.0"),
+        ("end_sec", "REAL DEFAULT 0.0"),
+        ("duration_sec", "REAL DEFAULT 0.0"),
+        ("analyzed_duration_sec", "REAL DEFAULT 0.0"),
+        ("frames_analyzed", "INTEGER DEFAULT 0"),
+        ("frames_total", "INTEGER DEFAULT 0"),
+        ("frames_skipped", "INTEGER DEFAULT 0"),
+        ("analysis_status", "TEXT DEFAULT 'COMPLETED'"),
+    ]:
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE find_searches ADD COLUMN {col_name} {col_type}")
+
+    conn.execute("UPDATE protect_cameras SET health_status = 'DEMO (Unverified)' WHERE health_status = 'ONLINE' AND rtsp_url LIKE '%demo%'")
+
+
+def _migration_10_find_footage_integrity(conn: sqlite3.Connection) -> None:
+    """TRACE-AI Platform: Mandatory footage integrity binding for FIND searches."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(find_searches)").fetchall()}
+    if "footage_id" not in cols:
+        conn.execute("ALTER TABLE find_searches ADD COLUMN footage_id TEXT DEFAULT ''")
+    if "file_path" not in cols:
+        conn.execute("ALTER TABLE find_searches ADD COLUMN file_path TEXT DEFAULT ''")
+
+    # Backfill footage_id from source_video_id for existing searches
+    conn.execute("UPDATE find_searches SET footage_id = source_video_id WHERE footage_id IS NULL OR footage_id = ''")
+
+
+def _migration_11_protect_simulation_camera_and_fk_safety(conn: sqlite3.Connection) -> None:
+    """TRACE-AI Platform: Guarantee CAM-SIM-01 simulation camera and default simulation rules exist."""
+    now_str = _now()
+    conn.execute("""
+        INSERT OR IGNORE INTO protect_cameras (
+            camera_id, name, location, rtsp_url, is_live, is_active, health_status, last_frame_time, fps, resolution, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 0, 1, 'ONLINE', ?, 25.0, '1920x1080', ?, ?)
+    """, ("CAM-SIM-01", "Simulated CCTV Channel 01", "Zone 1 - Main Perimeter", "sim://cctv-channel-1", now_str, now_str, now_str))
+
+    conn.execute("""
+        INSERT OR IGNORE INTO protect_rules (
+            rule_id, camera_id, name, rule_type, parameters_json, priority, is_enabled, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        "RULE-SIM-01",
+        "CAM-SIM-01",
+        "Simulated Intrusion Zone Detection",
+        "ZONE_INTRUSION",
+        '{"zone_coords": [[50, 50], [550, 50], [550, 450], [50, 450]], "dwell_sec": 1.0, "target_classes": ["person", "car", "motorcycle", "bicycle", "backpack"]}',
+        "HIGH",
+        1,
+        now_str,
+    ))
+
+
+def _migration_12_backfill_protect_notifications(conn: sqlite3.Connection) -> None:
+    """Ensure all persisted protect_alerts have corresponding notifications in protect_notifications."""
+    alerts = conn.execute("SELECT * FROM protect_alerts").fetchall()
+    now_str = _now()
+    for a in alerts:
+        aid = a["alert_id"]
+        cid = a["camera_id"]
+        title = a["title"]
+        prio = a["priority"]
+        rid = a["rule_id"] or ""
+        ts = a["timestamp_str"]
+        existing = conn.execute("SELECT 1 FROM protect_notifications WHERE alert_id = ?", (aid,)).fetchone()
+        if not existing:
+            is_sim = "SIM" in cid.upper() or "[SIMULATION]" in title.upper()
+            notif_id = f"NOTIF-{aid}"
+            channel = "SIMULATION_SANDBOX" if is_sim else "IN_APP"
+            recipient = "Security Operator (Simulation Sandbox - Isolated)" if is_sim else "Security Operator Console"
+            delivery_status = "SIMULATED" if is_sim else "DELIVERED"
+            payload = json.dumps({
+                "title": title,
+                "priority": prio,
+                "camera_id": cid,
+                "rule_id": rid,
+                "timestamp": ts,
+            })
+            conn.execute("""
+                INSERT OR IGNORE INTO protect_notifications (
+                    notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (notif_id, aid, channel, recipient, payload, delivery_status, now_str))
+
+
+def _migration_13_threat_assessment_and_escalation_engine(conn: sqlite3.Connection) -> None:
+    """TRACE-AI PROTECT: Intelligent Threat Assessment, Acknowledgement & Emergency Escalation Schema."""
+    # 1. Extend protect_alerts with threat score, acknowledgement lifecycle, and emergency fields
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(protect_alerts)").fetchall()}
+    alert_extensions = [
+        ("incident_id", "TEXT DEFAULT ''"),
+        ("category", "TEXT DEFAULT 'ZONE_INTRUSION'"),
+        ("ai_confidence", "REAL DEFAULT 0.0"),
+        ("incident_risk_score", "REAL DEFAULT 0.0"),
+        ("risk_factors_json", "TEXT DEFAULT '{}'"),
+        ("acknowledgement_status", "TEXT DEFAULT 'PENDING'"),
+        ("escalation_level", "TEXT DEFAULT 'LEVEL_1_USER'"),
+        ("escalation_deadline", "TEXT DEFAULT ''"),
+        ("read_at", "TEXT DEFAULT ''"),
+        ("acknowledged_at", "TEXT DEFAULT ''"),
+        ("acknowledged_by", "TEXT DEFAULT ''"),
+        ("escalated_at", "TEXT DEFAULT ''"),
+        ("escalated_by", "TEXT DEFAULT ''"),
+        ("emergency_approval_status", "TEXT DEFAULT 'NOT_REQUESTED'"),
+        ("emergency_approved_by", "TEXT DEFAULT ''"),
+        ("emergency_approved_at", "TEXT DEFAULT ''"),
+        ("emergency_reason", "TEXT DEFAULT ''"),
+        ("investigation_id", "TEXT DEFAULT ''"),
+    ]
+    for col_name, col_type in alert_extensions:
+        if col_name not in cols:
+            try:
+                conn.execute(f"ALTER TABLE protect_alerts ADD COLUMN {col_name} {col_type}")
+            except Exception:
+                pass
+
+    # 2. Correlated Multi-Camera Incidents Table
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS protect_incidents (
+            incident_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            primary_camera_id TEXT NOT NULL,
+            participating_cameras_json TEXT NOT NULL DEFAULT '[]',
+            related_alert_ids_json TEXT NOT NULL DEFAULT '[]',
+            severity TEXT NOT NULL DEFAULT 'MEDIUM',
+            incident_risk_score REAL DEFAULT 0.0,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            human_review_status TEXT DEFAULT 'PENDING',
+            assigned_to TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (primary_camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protect_incidents_status ON protect_incidents(status);
+
+        CREATE TABLE IF NOT EXISTS protect_acknowledgements (
+            ack_id TEXT PRIMARY KEY,
+            alert_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            user_name TEXT NOT NULL,
+            user_role TEXT NOT NULL DEFAULT 'Operator',
+            delivered_at TEXT NOT NULL,
+            read_at TEXT DEFAULT '',
+            acknowledged_at TEXT DEFAULT '',
+            response_time_seconds REAL DEFAULT 0.0,
+            action_taken TEXT NOT NULL DEFAULT 'DELIVERED',
+            notes TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (alert_id) REFERENCES protect_alerts(alert_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protect_ack_alert ON protect_acknowledgements(alert_id);
+
+        CREATE TABLE IF NOT EXISTS protect_escalations (
+            escalation_id TEXT PRIMARY KEY,
+            alert_id TEXT NOT NULL,
+            incident_id TEXT DEFAULT '',
+            camera_id TEXT NOT NULL,
+            from_level TEXT NOT NULL,
+            to_level TEXT NOT NULL,
+            triggered_by TEXT NOT NULL,
+            deadline_timestamp TEXT NOT NULL,
+            escalated_at TEXT NOT NULL,
+            supervisor_name TEXT DEFAULT 'Security Operations Supervisor',
+            supervisor_contact TEXT DEFAULT 'ops-sup@security.hq',
+            status TEXT NOT NULL DEFAULT 'ESCALATED',
+            action_notes TEXT DEFAULT '',
+            FOREIGN KEY (alert_id) REFERENCES protect_alerts(alert_id) ON DELETE CASCADE,
+            FOREIGN KEY (camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protect_esc_alert ON protect_escalations(alert_id);
+
+        CREATE TABLE IF NOT EXISTS protect_evidence (
+            evidence_pkg_id TEXT PRIMARY KEY,
+            alert_id TEXT NOT NULL,
+            camera_id TEXT NOT NULL,
+            snapshot_path TEXT NOT NULL,
+            clip_path TEXT DEFAULT '',
+            track_id TEXT DEFAULT 'Untracked',
+            object_class TEXT DEFAULT 'person',
+            detection_confidence REAL NOT NULL,
+            incident_risk_score REAL NOT NULL,
+            risk_factors_json TEXT NOT NULL DEFAULT '{}',
+            rule_id TEXT DEFAULT '',
+            sha256_hash TEXT DEFAULT '',
+            operator_notes TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (alert_id) REFERENCES protect_alerts(alert_id) ON DELETE CASCADE,
+            FOREIGN KEY (camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protect_ev_alert ON protect_evidence(alert_id);
+
+        CREATE TABLE IF NOT EXISTS protect_review_history (
+            review_id TEXT PRIMARY KEY,
+            alert_id TEXT NOT NULL,
+            reviewer_name TEXT NOT NULL,
+            reviewer_role TEXT NOT NULL,
+            action TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            dispatch_reference TEXT DEFAULT '',
+            timestamp TEXT NOT NULL,
+            FOREIGN KEY (alert_id) REFERENCES protect_alerts(alert_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_protect_rev_alert ON protect_review_history(alert_id);
+    """)
+
+
 MIGRATIONS = [
     (2, "Source metadata: recorded_start, location, processing status; import camera anchors", _migration_2_source_metadata),
     (3, "Relationship and review-status indexes", _migration_3_relationship_indexes),
+    (4, "Track embeddings, cross-camera associations, transit constraints, ground-truth labels",
+     _migration_4_association_and_ground_truth),
+    (5, "Merge duplicate detections created by earlier re-runs", _migration_5_merge_duplicate_detections),
+    (6, "TRACE-AI 2.0: Investigations, Authenticity, Acoustics, Gaps, Hypotheses, Enhancement, Documents", _migration_6_trace_ai_2_0),
+    (7, "TRACE-AI Platform: FIND and PROTECT workspaces schema", _migration_7_find_and_protect_workspaces),
+    (8, "TRACE-AI Platform: FIND and PROTECT footage schema", _migration_8_find_and_protect_footage),
+    (9, "TRACE-AI Platform: Search audit metadata & RTSP camera status normalization", _migration_9_search_audit_metadata),
+    (10, "TRACE-AI Platform: Mandatory footage integrity binding", _migration_10_find_footage_integrity),
+    (11, "TRACE-AI Platform: Simulation camera and FK safety guarantee", _migration_11_protect_simulation_camera_and_fk_safety),
+    (12, "TRACE-AI Platform: Synchronize alert notifications", _migration_12_backfill_protect_notifications),
+    (13, "TRACE-AI PROTECT: Intelligent Threat Assessment, Acknowledgement & Escalation", _migration_13_threat_assessment_and_escalation_engine),
 ]
 
 
@@ -288,7 +991,8 @@ def save_source_record(
     total_frames: int = 0,
     width: int = 0,
     height: int = 0,
-    notes: str = ""
+    notes: str = "",
+    investigation_id: str = "INV-2026-HQ-0941"
 ) -> None:
     now_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     with get_db_connection() as conn:
@@ -296,8 +1000,8 @@ def save_source_record(
             INSERT INTO evidence_sources (
                 source_id, source_name, file_path, modality, camera_id,
                 file_size_bytes, sha256_hash, duration_seconds, fps,
-                total_frames, width, height, upload_time, notes
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                total_frames, width, height, upload_time, notes, investigation_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source_id) DO UPDATE SET
                 source_name = excluded.source_name,
                 file_path = excluded.file_path,
@@ -306,11 +1010,12 @@ def save_source_record(
                 fps = excluded.fps,
                 total_frames = excluded.total_frames,
                 width = excluded.width,
-                height = excluded.height
+                height = excluded.height,
+                investigation_id = excluded.investigation_id
         """, (
             source_id, source_name, str(file_path), modality, camera_id,
             file_size_bytes, sha256_hash, duration_seconds, fps,
-            total_frames, width, height, now_str, notes
+            total_frames, width, height, now_str, notes, investigation_id
         ))
 
 
@@ -412,91 +1117,73 @@ def delete_source_record(source_id: str) -> None:
 # OBSERVATION MANAGEMENT
 # -------------------------------------------------------------
 
+_INSERT_OBSERVATION = """
+    INSERT INTO observations (
+        observation_id, modality, source_id, source_name, camera_id,
+        timestamp_str, timestamp_seconds, segment_end_seconds, object_class,
+        raw_track_id, track_id, confidence, bounding_box, observation_text,
+        original_transcript, english_translation, detected_language,
+        language_probability, evidence_path, review_status, review_notes,
+        reviewed_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(observation_id) DO UPDATE SET
+        raw_track_id = excluded.raw_track_id,
+        track_id = excluded.track_id,
+        confidence = excluded.confidence,
+        bounding_box = excluded.bounding_box,
+        evidence_path = excluded.evidence_path,
+        camera_id = excluded.camera_id
+"""
+
+
+def _observation_params(obs: Dict[str, Any], now_str: str) -> tuple:
+    return (
+        obs.get("Observation ID"), obs.get("Modality", "CCTV"), obs.get("Source ID"), obs.get("Source", "Unknown"),
+        obs.get("Camera ID", "CAM-01"), obs.get("Timestamp", "00:00.00"), obs.get("Timestamp (seconds)", 0.0),
+        obs.get("Segment End (seconds)"), obs.get("Object", "Unknown"), obs.get("Raw Track ID", "Untracked"),
+        obs.get("Track ID", "Untracked"), obs.get("Confidence"), obs.get("Bounding Box", ""),
+        obs.get("Observation", ""), obs.get("Original Transcript", ""), obs.get("English Translation", ""),
+        obs.get("Detected Language", ""), obs.get("Language Probability"), obs.get("Evidence Path", ""),
+        obs.get("Review Status", "Pending"), obs.get("Review Notes", ""), obs.get("Reviewed At", ""), now_str,
+    )
+
+
 def save_observation(obs_dict: Dict[str, Any]) -> None:
-    now_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    with get_db_connection() as conn:
-        conn.execute("""
-            INSERT INTO observations (
-                observation_id, modality, source_id, source_name, camera_id,
-                timestamp_str, timestamp_seconds, segment_end_seconds, object_class,
-                raw_track_id, track_id, confidence, bounding_box, observation_text,
-                original_transcript, english_translation, detected_language,
-                language_probability, evidence_path, review_status, review_notes,
-                reviewed_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(observation_id) DO UPDATE SET
-                confidence = excluded.confidence,
-                bounding_box = excluded.bounding_box,
-                evidence_path = excluded.evidence_path
-        """, (
-            obs_dict.get("Observation ID"),
-            obs_dict.get("Modality", "CCTV"),
-            obs_dict.get("Source ID"),
-            obs_dict.get("Source", "Unknown"),
-            obs_dict.get("Camera ID", "CAM-01"),
-            obs_dict.get("Timestamp", "00:00.00"),
-            obs_dict.get("Timestamp (seconds)", 0.0),
-            obs_dict.get("Segment End (seconds)"),
-            obs_dict.get("Object", "Unknown"),
-            obs_dict.get("Raw Track ID", "Untracked"),
-            obs_dict.get("Track ID", "Untracked"),
-            obs_dict.get("Confidence"),
-            obs_dict.get("Bounding Box", ""),
-            obs_dict.get("Observation", ""),
-            obs_dict.get("Original Transcript", ""),
-            obs_dict.get("English Translation", ""),
-            obs_dict.get("Detected Language", ""),
-            obs_dict.get("Language Probability"),
-            obs_dict.get("Evidence Path", ""),
-            obs_dict.get("Review Status", "Pending"),
-            obs_dict.get("Review Notes", ""),
-            obs_dict.get("Reviewed At", ""),
-            now_str
-        ))
+    save_observations_batch([obs_dict])
 
 
-def save_observations_batch(observations: List[Dict[str, Any]]) -> None:
-    now_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+def save_observations_batch(observations: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Insert AI observations, or refresh the existing row for the same detection.
+
+    A visual detection is identified by its natural key (source, timestamp, class, box),
+    not only by its ID: the ID embeds the tracker's track number, which can differ
+    between runs, and keying on it alone stored re-runs as duplicates. Re-running
+    analysis therefore refreshes tracker fields while investigator decisions stay.
+    """
+    now_str = _now()
+    inserted = refreshed = 0
     with get_db_connection() as conn:
         for obs in observations:
-            conn.execute("""
-                INSERT INTO observations (
-                    observation_id, modality, source_id, source_name, camera_id,
-                    timestamp_str, timestamp_seconds, segment_end_seconds, object_class,
-                    raw_track_id, track_id, confidence, bounding_box, observation_text,
-                    original_transcript, english_translation, detected_language,
-                    language_probability, evidence_path, review_status, review_notes,
-                    reviewed_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(observation_id) DO UPDATE SET
-                    confidence = excluded.confidence,
-                    bounding_box = excluded.bounding_box,
-                    evidence_path = excluded.evidence_path
-            """, (
-                obs.get("Observation ID"),
-                obs.get("Modality", "CCTV"),
-                obs.get("Source ID"),
-                obs.get("Source", "Unknown"),
-                obs.get("Camera ID", "CAM-01"),
-                obs.get("Timestamp", "00:00.00"),
-                obs.get("Timestamp (seconds)", 0.0),
-                obs.get("Segment End (seconds)"),
-                obs.get("Object", "Unknown"),
-                obs.get("Raw Track ID", "Untracked"),
-                obs.get("Track ID", "Untracked"),
-                obs.get("Confidence"),
-                obs.get("Bounding Box", ""),
-                obs.get("Observation", ""),
-                obs.get("Original Transcript", ""),
-                obs.get("English Translation", ""),
-                obs.get("Detected Language", ""),
-                obs.get("Language Probability"),
-                obs.get("Evidence Path", ""),
-                obs.get("Review Status", "Pending"),
-                obs.get("Review Notes", ""),
-                obs.get("Reviewed At", ""),
-                now_str
-            ))
+            bbox = obs.get("Bounding Box") or ""
+            if obs.get("Modality", "CCTV") in ("CCTV", "Photo") and bbox:
+                existing = conn.execute(
+                    "SELECT observation_id FROM observations WHERE source_id = ? AND timestamp_seconds IS ? "
+                    "AND object_class = ? AND bounding_box = ?",
+                    (obs.get("Source ID"), obs.get("Timestamp (seconds)"), obs.get("Object"), bbox),
+                ).fetchone()
+                if existing and existing["observation_id"] != obs.get("Observation ID"):
+                    conn.execute(
+                        "UPDATE observations SET raw_track_id = ?, track_id = ?, confidence = ?, evidence_path = ?, "
+                        "camera_id = ?, observation_text = ? WHERE observation_id = ?",
+                        (obs.get("Raw Track ID", "Untracked"), obs.get("Track ID", "Untracked"), obs.get("Confidence"),
+                         obs.get("Evidence Path", ""), obs.get("Camera ID", "CAM-01"), obs.get("Observation", ""),
+                         existing["observation_id"]),
+                    )
+                    refreshed += 1
+                    continue
+            conn.execute(_INSERT_OBSERVATION, _observation_params(obs, now_str))
+            inserted += 1
+    return {"inserted": inserted, "refreshed": refreshed}
 
 
 def get_all_observations_df(modality: Optional[str] = None) -> pd.DataFrame:
@@ -594,10 +1281,16 @@ def clear_all_observations() -> int:
     return count
 
 
-def log_investigator_action(action: str, entity_type: str, entity_id: str, details: str = "") -> None:
+def log_investigator_action(action: str, entity_type: str, entity_id: str, details: str = "", conn: Optional[sqlite3.Connection] = None) -> None:
     now_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    with get_db_connection() as conn:
+    if conn is not None:
         conn.execute("""
+            INSERT INTO audit_logs (action, entity_type, entity_id, details, timestamp)
+            VALUES (?, ?, ?, ?, ?)
+        """, (action, entity_type, entity_id, details, now_str))
+        return
+    with get_db_connection() as c:
+        c.execute("""
             INSERT INTO audit_logs (action, entity_type, entity_id, details, timestamp)
             VALUES (?, ?, ?, ?, ?)
         """, (action, entity_type, entity_id, details, now_str))
@@ -655,6 +1348,1507 @@ def get_graph_relationships() -> pd.DataFrame:
         return df
 
 
+
+# -------------------------------------------------------------
+# INVESTIGATION MANAGEMENT & CASE ISOLATION
+# -------------------------------------------------------------
+
+def create_investigation(
+    investigation_id: str,
+    title: str,
+    case_number: str,
+    lead_investigator: str,
+    description: str = "",
+    status: str = "Active"
+) -> Dict[str, Any]:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT INTO investigations (investigation_id, title, case_number, lead_investigator, description, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(investigation_id) DO UPDATE SET
+                title = excluded.title, case_number = excluded.case_number,
+                lead_investigator = excluded.lead_investigator, description = excluded.description,
+                status = excluded.status, updated_at = excluded.updated_at
+        """, (investigation_id, title, case_number, lead_investigator, description, status, now, now))
+        log_investigator_action("Investigation created/updated", "Investigation", investigation_id, f"{title} ({case_number})", conn=conn)
+        row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?", (investigation_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_all_investigations() -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT * FROM investigations ORDER BY updated_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_investigation(investigation_id: str) -> Optional[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?", (investigation_id,)).fetchone()
+        return dict(row) if row else None
+
+
+# -------------------------------------------------------------
+# MEDIA AUTHENTICITY & TAMPERING FORENSICS
+# -------------------------------------------------------------
+
+def save_authenticity_report(
+    report_id: str,
+    source_id: str,
+    anomaly_score: float,
+    duplicate_frames: int,
+    pts_discontinuities: int,
+    compression_shifts: int,
+    motion_anomalies: int,
+    total_frames: int,
+    summary: str,
+    investigation_id: str = "INV-2026-HQ-0941"
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT INTO media_authenticity_reports (
+                report_id, investigation_id, source_id, anomaly_score, duplicate_frames,
+                pts_discontinuities, compression_shifts, motion_anomalies, total_frames, summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(report_id) DO UPDATE SET
+                anomaly_score = excluded.anomaly_score, duplicate_frames = excluded.duplicate_frames,
+                pts_discontinuities = excluded.pts_discontinuities, compression_shifts = excluded.compression_shifts,
+                motion_anomalies = excluded.motion_anomalies, total_frames = excluded.total_frames,
+                summary = excluded.summary, created_at = excluded.created_at
+        """, (report_id, investigation_id, source_id, float(anomaly_score), int(duplicate_frames),
+              int(pts_discontinuities), int(compression_shifts), int(motion_anomalies), int(total_frames), summary, now))
+        log_investigator_action("Media authenticity analysis completed", "MediaAuthenticity", report_id,
+                               f"Source: {source_id}, Anomaly Score: {anomaly_score:.2f}", conn=conn)
+
+
+def save_authenticity_anomalies(anomalies: List[Dict[str, Any]]) -> int:
+    if not anomalies:
+        return 0
+    with get_db_connection() as conn:
+        for a in anomalies:
+            conn.execute("""
+                INSERT OR REPLACE INTO media_authenticity_anomalies (
+                    anomaly_id, report_id, source_id, frame_idx, timestamp_sec,
+                    anomaly_type, confidence, metric_value, explanation, preview_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                a["anomaly_id"], a["report_id"], a["source_id"], int(a["frame_idx"]),
+                float(a["timestamp_sec"]), a["anomaly_type"], float(a["confidence"]),
+                float(a.get("metric_value", 0.0)), a.get("explanation", ""), a.get("preview_path", "")
+            ))
+    return len(anomalies)
+
+
+def get_authenticity_reports(source_id: Optional[str] = None, investigation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM media_authenticity_reports WHERE 1=1"
+        params = []
+        if source_id:
+            q += " AND source_id = ?"
+            params.append(source_id)
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def get_authenticity_anomalies(report_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM media_authenticity_anomalies WHERE report_id = ? ORDER BY timestamp_sec ASC
+        """, (report_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+# -------------------------------------------------------------
+# ADVANCED ACOUSTIC FORENSICS
+# -------------------------------------------------------------
+
+def save_acoustic_events(events: List[Dict[str, Any]]) -> int:
+    if not events:
+        return 0
+    now = _now()
+    with get_db_connection() as conn:
+        for ev in events:
+            conn.execute("""
+                INSERT OR REPLACE INTO acoustic_events (
+                    event_id, investigation_id, source_id, start_sec, end_sec,
+                    event_label, confidence, is_impulse, spectral_summary,
+                    review_status, reviewer_notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                ev["event_id"], ev.get("investigation_id", "INV-2026-HQ-0941"),
+                ev["source_id"], float(ev["start_sec"]), float(ev["end_sec"]),
+                ev["event_label"], float(ev["confidence"]), int(ev.get("is_impulse", 0)),
+                ev.get("spectral_summary", ""), ev.get("review_status", "Pending"),
+                ev.get("reviewer_notes", ""), now
+            ))
+    return len(events)
+
+
+def get_acoustic_events(source_id: Optional[str] = None, investigation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM acoustic_events WHERE 1=1"
+        params = []
+        if source_id:
+            q += " AND source_id = ?"
+            params.append(source_id)
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        q += " ORDER BY start_sec ASC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def update_acoustic_event_review(event_id: str, status: str, notes: str = "") -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("UPDATE acoustic_events SET review_status = ?, reviewer_notes = ? WHERE event_id = ?",
+                     (status, notes, event_id))
+        log_investigator_action("Acoustic event review updated", "AcousticEvent", event_id, f"Status: {status}", conn=conn)
+
+
+# -------------------------------------------------------------
+# CAMERA BLIND-SPOT & COVERAGE GAPS
+# -------------------------------------------------------------
+
+def save_coverage_gaps(gaps: List[Dict[str, Any]]) -> int:
+    if not gaps:
+        return 0
+    now = _now()
+    with get_db_connection() as conn:
+        for g in gaps:
+            conn.execute("""
+                INSERT OR REPLACE INTO camera_coverage_gaps (
+                    gap_id, investigation_id, camera_id, source_id, start_sec, end_sec,
+                    gap_type, explanation, severity, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                g["gap_id"], g.get("investigation_id", "INV-2026-HQ-0941"),
+                g["camera_id"], g.get("source_id", ""), float(g["start_sec"]),
+                float(g["end_sec"]), g["gap_type"], g["explanation"],
+                g["severity"], now
+            ))
+    return len(gaps)
+
+
+def get_coverage_gaps(camera_id: Optional[str] = None, investigation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM camera_coverage_gaps WHERE 1=1"
+        params = []
+        if camera_id:
+            q += " AND camera_id = ?"
+            params.append(camera_id)
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        q += " ORDER BY start_sec ASC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+# -------------------------------------------------------------
+# INVESTIGATIVE HYPOTHESIS LAB
+# -------------------------------------------------------------
+
+def create_hypothesis(
+    hypothesis_id: str,
+    title: str,
+    description: str,
+    author: str = "Lead Investigator",
+    investigation_id: str = "INV-2026-HQ-0941"
+) -> Dict[str, Any]:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO hypotheses (hypothesis_id, investigation_id, title, description, author, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'Active', ?)
+        """, (hypothesis_id, investigation_id, title, description, author, now))
+        log_investigator_action("Hypothesis formulated", "Hypothesis", hypothesis_id, title, conn=conn)
+        row = conn.execute("SELECT * FROM hypotheses WHERE hypothesis_id = ?", (hypothesis_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_hypotheses(investigation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM hypotheses WHERE 1=1"
+        params = []
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def link_hypothesis_evidence(
+    link_id: str,
+    hypothesis_id: str,
+    evidence_id: str,
+    evidence_type: str,
+    stance: str,
+    relevance_score: float,
+    explanation: str,
+    verified: bool = False
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO hypothesis_evidence (
+                link_id, hypothesis_id, evidence_id, evidence_type, stance,
+                relevance_score, explanation, verified, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (link_id, hypothesis_id, evidence_id, evidence_type, stance,
+              float(relevance_score), explanation, int(verified), now))
+
+
+def get_hypothesis_evidence(hypothesis_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM hypothesis_evidence WHERE hypothesis_id = ? ORDER BY relevance_score DESC
+        """, (hypothesis_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_hypothesis(hypothesis_id: str) -> None:
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM hypothesis_evidence WHERE hypothesis_id = ?", (hypothesis_id,))
+        conn.execute("DELETE FROM hypotheses WHERE hypothesis_id = ?", (hypothesis_id,))
+        log_investigator_action("Hypothesis removed", "Hypothesis", hypothesis_id, "Deleted by investigator", conn=conn)
+
+
+# -------------------------------------------------------------
+# FORENSIC MEDIA ENHANCEMENT STUDIO
+# -------------------------------------------------------------
+
+def save_enhanced_media(
+    enhancement_id: str,
+    source_id: str,
+    original_path: str,
+    enhanced_path: str,
+    media_type: str,
+    method_name: str,
+    parameters_json: str,
+    original_sha256: str,
+    enhanced_sha256: str,
+    notes: str = "",
+    investigation_id: str = "INV-2026-HQ-0941"
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO enhanced_media (
+                enhancement_id, investigation_id, source_id, original_path, enhanced_path,
+                media_type, method_name, parameters_json, original_sha256, enhanced_sha256,
+                created_at, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (enhancement_id, investigation_id, source_id, str(original_path), str(enhanced_path),
+              media_type, method_name, parameters_json, original_sha256, enhanced_sha256, now, notes))
+        log_investigator_action("Forensic media enhancement saved", "EnhancedMedia", enhancement_id,
+                               f"Method: {method_name}, Output: {Path(enhanced_path).name}", conn=conn)
+
+
+def get_enhanced_media(investigation_id: Optional[str] = None, source_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM enhanced_media WHERE 1=1"
+        params = []
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        if source_id:
+            q += " AND source_id = ?"
+            params.append(source_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+# -------------------------------------------------------------
+# DOCUMENT & DIGITAL ARTIFACT FORENSICS
+# -------------------------------------------------------------
+
+def save_document_artifact(
+    artifact_id: str,
+    source_id: str,
+    source_path: str,
+    extracted_text: str,
+    entity_type: str = "Document",
+    entities_json: str = "{}",
+    metadata_json: str = "{}",
+    confidence: float = 0.9,
+    investigation_id: str = "INV-2026-HQ-0941"
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO document_artifacts (
+                artifact_id, investigation_id, source_id, source_path, extracted_text,
+                entity_type, entities_json, metadata_json, confidence, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (artifact_id, investigation_id, source_id, str(source_path), extracted_text,
+              entity_type, entities_json, metadata_json, float(confidence), now))
+        log_investigator_action("Document artifact extracted", "DocumentArtifact", artifact_id,
+                               f"Source: {source_id}, Extracted length: {len(extracted_text)} chars", conn=conn)
+
+
+def get_document_artifacts(investigation_id: Optional[str] = None, source_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM document_artifacts WHERE 1=1"
+        params = []
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        if source_id:
+            q += " AND source_id = ?"
+            params.append(source_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def search_document_artifacts(query_term: str, investigation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM document_artifacts WHERE extracted_text LIKE ?"
+        params = [f"%{query_term}%"]
+        if investigation_id:
+            q += " AND investigation_id = ?"
+            params.append(investigation_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
 # Initialize tables on import
 init_database()
 
+
+
+
+# -------------------------------------------------------------
+# FIND WORKSPACE PERSISTENCE
+# -------------------------------------------------------------
+
+def create_find_session(environment: str, title: str) -> Dict[str, Any]:
+    session_id = f"FIND-{environment[:4]}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT INTO find_sessions (session_id, environment, title, created_at, updated_at, status)
+            VALUES (?, ?, ?, ?, ?, 'Active')
+        """, (session_id, environment.upper(), title, now, now))
+        log_investigator_action("FIND session created", "FindSession", session_id, f"Env: {environment}, Title: {title}", conn=conn)
+        row = conn.execute("SELECT * FROM find_sessions WHERE session_id = ?", (session_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_find_sessions(environment: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM find_sessions WHERE 1=1"
+        params = []
+        if environment:
+            q += " AND environment = ?"
+            params.append(environment.upper())
+        q += " ORDER BY updated_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def record_find_search(
+    search_id: str,
+    session_id: str,
+    environment: str,
+    target_object_query: str,
+    source_video_id: str,
+    camera_id: str = "CAM-HOME-01",
+    total_appearances: int = 0,
+    first_seen_sec: Optional[float] = None,
+    last_seen_sec: Optional[float] = None,
+    reference_image_path: Optional[str] = None,
+    recording_name: str = "",
+    start_sec: float = 0.0,
+    end_sec: float = 0.0,
+    duration_sec: float = 0.0,
+    analyzed_duration_sec: float = 0.0,
+    frames_analyzed: int = 0,
+    frames_total: int = 0,
+    frames_skipped: int = 0,
+    analysis_status: str = "COMPLETED",
+    footage_id: Optional[str] = None,
+    file_path: str = "",
+) -> None:
+    now = _now()
+    fid = footage_id or source_video_id
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO find_searches (
+                search_id, session_id, environment, target_object_query, source_video_id,
+                camera_id, status, total_appearances, first_seen_sec, last_seen_sec, reference_image_path,
+                recording_name, start_sec, end_sec, duration_sec, analyzed_duration_sec,
+                frames_analyzed, frames_total, frames_skipped, analysis_status,
+                footage_id, file_path, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Completed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (search_id, session_id, environment.upper(), target_object_query, source_video_id,
+              camera_id, total_appearances, first_seen_sec, last_seen_sec, reference_image_path,
+              recording_name, start_sec, end_sec, duration_sec, analyzed_duration_sec,
+              frames_analyzed, frames_total, frames_skipped, analysis_status,
+              fid, file_path, now))
+        log_investigator_action("FIND search executed", "FindSearch", search_id,
+                               f"Query: {target_object_query}, Appearances: {total_appearances}, Footage: {fid}", conn=conn)
+
+
+def record_find_appearances(appearances: List[Dict[str, Any]]) -> int:
+    if not appearances:
+        return 0
+    now = _now()
+    with get_db_connection() as conn:
+        for a in appearances:
+            conn.execute("""
+                INSERT OR REPLACE INTO find_appearances (
+                    appearance_id, search_id, source_video_id, camera_id, frame_idx,
+                    timestamp_sec, object_class, confidence, bbox_json, tracking_id,
+                    crop_path, is_last_appearance, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                a["appearance_id"], a["search_id"], a["source_video_id"], a["camera_id"],
+                int(a["frame_idx"]), float(a["timestamp_sec"]), a["object_class"],
+                float(a["confidence"]), a.get("bbox_json", "[]"), a.get("tracking_id", "Untracked"),
+                a.get("crop_path", ""), int(a.get("is_last_appearance", 0)), now
+            ))
+    return len(appearances)
+
+
+def get_find_searches(
+    session_id: Optional[str] = None,
+    environment: Optional[str] = None,
+    exclude_test: bool = True,
+) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM find_searches WHERE 1=1"
+        params = []
+        if session_id:
+            q += " AND session_id = ?"
+            params.append(session_id)
+        if environment:
+            q += " AND environment = ?"
+            params.append(environment.upper())
+        if exclude_test:
+            q += " AND search_id NOT LIKE '%UNITTEST%' AND target_object_query NOT IN ('airplane', 'UNITTEST_OBJECT')"
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def get_find_appearances(search_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM find_appearances WHERE search_id = ? ORDER BY timestamp_sec ASC
+        """, (search_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def save_find_footage(
+    environment: str,
+    filename: str,
+    file_path: str,
+    file_size_mb: float,
+    duration_sec: float = 0.0,
+    camera_id: str = "CAM-01",
+) -> Dict[str, Any]:
+    footage_id = f"FF-{environment.upper()[:4]}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO find_footage (
+                footage_id, environment, filename, file_path, file_size_mb, duration_sec, camera_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (footage_id, environment.upper(), filename, file_path, file_size_mb, duration_sec, camera_id, now))
+        log_investigator_action("FIND footage registered", "FindFootage", footage_id,
+                               f"Env: {environment}, File: {filename}", conn=conn)
+        row = conn.execute("SELECT * FROM find_footage WHERE footage_id = ?", (footage_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_find_footage(environment: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM find_footage WHERE environment = ? ORDER BY created_at DESC
+        """, (environment.upper(),)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_find_footage_by_id(footage_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve exact footage record by unique footage_id."""
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM find_footage WHERE footage_id = ?", (footage_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def delete_find_footage(footage_id: str) -> bool:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT file_path FROM find_footage WHERE footage_id = ?", (footage_id,)).fetchone()
+        if row and row["file_path"]:
+            p = Path(row["file_path"])
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+        conn.execute("DELETE FROM find_footage WHERE footage_id = ?", (footage_id,))
+        log_investigator_action("FIND footage removed", "FindFootage", footage_id, "Deleted footage file and entry", conn=conn)
+        return True
+
+
+def save_protect_sim_footage(
+    filename: str,
+    file_path: str,
+    file_size_mb: float,
+    duration_sec: float = 0.0,
+    camera_id: str = "CAM-SIM-01",
+) -> Dict[str, Any]:
+    sim_footage_id = f"SIM-VID-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO protect_sim_footage (
+                sim_footage_id, filename, file_path, file_size_mb, duration_sec, camera_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (sim_footage_id, filename, file_path, file_size_mb, duration_sec, camera_id, now))
+        log_investigator_action("PROTECT sim footage registered", "ProtectSimFootage", sim_footage_id,
+                               f"File: {filename}", conn=conn)
+        row = conn.execute("SELECT * FROM protect_sim_footage WHERE sim_footage_id = ?", (sim_footage_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_protect_sim_footage() -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM protect_sim_footage ORDER BY created_at DESC
+        """).fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_protect_sim_footage(sim_footage_id: str) -> bool:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT file_path FROM protect_sim_footage WHERE sim_footage_id = ?", (sim_footage_id,)).fetchone()
+        if row and row["file_path"]:
+            p = Path(row["file_path"])
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+        conn.execute("DELETE FROM protect_sim_footage WHERE sim_footage_id = ?", (sim_footage_id,))
+        log_investigator_action("PROTECT sim footage removed", "ProtectSimFootage", sim_footage_id, "Deleted simulation footage", conn=conn)
+        return True
+
+
+# -------------------------------------------------------------
+# PROTECT WORKSPACE PERSISTENCE
+# -------------------------------------------------------------
+
+def get_protect_cameras(active_only: bool = False) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_cameras"
+        if active_only:
+            q += " WHERE is_active = 1"
+        q += " ORDER BY camera_id ASC"
+        return [dict(r) for r in conn.execute(q).fetchall()]
+
+
+def save_protect_camera(
+    camera_id: str,
+    name: str,
+    location: str,
+    rtsp_url: str,
+    is_live: int = 1,
+    is_active: int = 1,
+    health_status: str = "ONLINE",
+    fps: float = 25.0,
+    resolution: str = "1920x1080",
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT INTO protect_cameras (camera_id, name, location, rtsp_url, is_live, is_active, health_status, last_frame_time, fps, resolution, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(camera_id) DO UPDATE SET
+                name = excluded.name, location = excluded.location, rtsp_url = excluded.rtsp_url,
+                is_live = excluded.is_live, is_active = excluded.is_active, health_status = excluded.health_status,
+                fps = excluded.fps, resolution = excluded.resolution, updated_at = excluded.updated_at
+        """, (camera_id, name, location, rtsp_url, is_live, is_active, health_status, now, fps, resolution, now, now))
+        log_investigator_action("PROTECT Camera updated", "ProtectCamera", camera_id, f"{name} ({location})", conn=conn)
+
+
+def get_protect_rules(camera_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_rules WHERE 1=1"
+        params = []
+        if camera_id:
+            q += " AND camera_id = ?"
+            params.append(camera_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def _ensure_protect_camera_exists(conn: sqlite3.Connection, camera_id: str) -> None:
+    """Guarantee camera_id exists in protect_cameras to satisfy foreign key constraints."""
+    if not camera_id:
+        return
+    row = conn.execute("SELECT 1 FROM protect_cameras WHERE camera_id = ?", (camera_id,)).fetchone()
+    if not row:
+        now_str = _now()
+        is_sim = "SIM" in camera_id.upper()
+        conn.execute("""
+            INSERT OR IGNORE INTO protect_cameras (
+                camera_id, name, location, rtsp_url, is_live, is_active, health_status, last_frame_time, fps, resolution, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 1, 'ONLINE', ?, 25.0, '1920x1080', ?, ?)
+        """, (
+            camera_id,
+            f"Simulated CCTV Channel ({camera_id})" if is_sim else f"Monitored Camera ({camera_id})",
+            "Zone 1 - Main Perimeter" if is_sim else "Monitored Zone",
+            f"sim://{camera_id.lower()}" if is_sim else f"rtsp://127.0.0.1:554/{camera_id.lower()}",
+            0 if is_sim else 1,
+            now_str,
+            now_str,
+            now_str,
+        ))
+
+
+def save_protect_rule(
+    rule_id: str,
+    camera_id: str,
+    name: str,
+    rule_type: str,
+    parameters_json: str,
+    priority: str = "MEDIUM",
+    is_enabled: int = 1,
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        _ensure_protect_camera_exists(conn, camera_id)
+        conn.execute("""
+            INSERT OR REPLACE INTO protect_rules (rule_id, camera_id, name, rule_type, parameters_json, priority, is_enabled, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (rule_id, camera_id, name, rule_type, parameters_json, priority, is_enabled, now))
+        log_investigator_action("PROTECT Rule configured", "ProtectRule", rule_id, f"{name} on {camera_id}", conn=conn)
+
+
+def create_protect_alert(
+    alert_id: str,
+    event_id: str,
+    camera_id: str,
+    rule_id: str,
+    priority: str,
+    title: str,
+    description: str,
+    timestamp_str: str,
+    timestamp_sec: float,
+    snapshot_path: str = "",
+    clip_path: str = "",
+    audio_path: str = "",
+    category: str = "ZONE_INTRUSION",
+    ai_confidence: float = 0.0,
+    incident_risk_score: float = 0.0,
+    risk_factors_json: str = "{}",
+    incident_id: str = "",
+    escalation_deadline_sec: Optional[int] = None,
+) -> Dict[str, Any]:
+    now = _now()
+    from datetime import datetime, timedelta
+
+    # Determine escalation deadline based on severity policy
+    if escalation_deadline_sec is None:
+        prio_upper = priority.upper()
+        if prio_upper == "CRITICAL":
+            escalation_deadline_sec = 30
+        elif prio_upper == "HIGH":
+            escalation_deadline_sec = 120
+        elif prio_upper == "MEDIUM":
+            escalation_deadline_sec = 300
+        else:
+            escalation_deadline_sec = 0
+
+    if escalation_deadline_sec > 0:
+        deadline_dt = datetime.now() + timedelta(seconds=escalation_deadline_sec)
+        deadline_str = deadline_dt.strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        deadline_str = ""
+
+    with get_db_connection() as conn:
+        _ensure_protect_camera_exists(conn, camera_id)
+        conn.execute("""
+            INSERT OR REPLACE INTO protect_alerts (
+                alert_id, event_id, camera_id, rule_id, priority, title, description,
+                timestamp_str, timestamp_sec, status, snapshot_path, clip_path, audio_path,
+                category, ai_confidence, incident_risk_score, risk_factors_json, incident_id,
+                escalation_deadline, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (alert_id, event_id, camera_id, rule_id, priority, title, description,
+              timestamp_str, timestamp_sec, snapshot_path, clip_path, audio_path,
+              category, float(ai_confidence), float(incident_risk_score), risk_factors_json, incident_id,
+              deadline_str, now, now))
+        log_investigator_action("PROTECT Alert triggered", "ProtectAlert", alert_id,
+                               f"[{priority}] {title} on {camera_id} (Risk: {incident_risk_score:.0f}/100, AI: {ai_confidence*100:.0f}%)", conn=conn)
+
+        # 1. Automatically associate and record an in-app notification for every valid alert
+        existing_notif = conn.execute(
+            "SELECT 1 FROM protect_notifications WHERE alert_id = ?", (alert_id,)
+        ).fetchone()
+        if not existing_notif:
+            is_sim = "SIM" in camera_id.upper() or "[SIMULATION]" in title.upper()
+            notif_id = f"NOTIF-{alert_id}"
+            channel = "SIMULATION_SANDBOX" if is_sim else "IN_APP"
+            recipient = "Security Operator (Simulation Sandbox - Isolated)" if is_sim else "Security Operator Console"
+            delivery_status = "SIMULATED" if is_sim else "DELIVERED"
+            payload = json.dumps({
+                "title": title,
+                "priority": priority,
+                "camera_id": camera_id,
+                "rule_id": rule_id,
+                "category": category,
+                "ai_confidence": round(ai_confidence, 3),
+                "incident_risk_score": round(incident_risk_score, 1),
+                "timestamp": timestamp_str,
+            })
+            conn.execute("""
+                INSERT OR IGNORE INTO protect_notifications (
+                    notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (notif_id, alert_id, channel, recipient, payload, delivery_status, now))
+
+        # 2. Initialize acknowledgement lifecycle tracking record
+        conn.execute("""
+            INSERT OR IGNORE INTO protect_acknowledgements (
+                ack_id, alert_id, user_id, user_name, user_role, delivered_at, action_taken, notes, created_at
+            ) VALUES (?, ?, 'OP-CONSOLE', 'Security Console Operator', 'Console Operator', ?, 'DELIVERED', 'Alert dispatched to console', ?)
+        """, (f"ACK-{alert_id}", alert_id, now, now))
+
+        # 3. Schedule escalation timer if alert priority requires supervisor escalation
+        if escalation_deadline_sec > 0:
+            conn.execute("""
+                INSERT OR IGNORE INTO protect_escalations (
+                    escalation_id, alert_id, incident_id, camera_id, from_level, to_level,
+                    triggered_by, deadline_timestamp, escalated_at, supervisor_name, status, action_notes
+                ) VALUES (?, ?, ?, ?, 'LEVEL_1_USER', 'LEVEL_2_SUPERVISOR', ?, ?, '', 'Security Operations Supervisor', 'PENDING', 'Awaiting operator acknowledgement')
+            """, (f"ESC-{alert_id}", alert_id, incident_id, camera_id,
+                  "CRITICAL_AUTO" if priority.upper() == "CRITICAL" else "TIMER_TIMEOUT",
+                  deadline_str))
+
+        # 4. Save evidence package if snapshot is present
+        if snapshot_path:
+            sha256 = ""
+            if Path(snapshot_path).is_file():
+                try:
+                    import hashlib
+                    sha256 = hashlib.sha256(Path(snapshot_path).read_bytes()).hexdigest()
+                except Exception:
+                    pass
+            conn.execute("""
+                INSERT OR REPLACE INTO protect_evidence (
+                    evidence_pkg_id, alert_id, camera_id, snapshot_path, clip_path,
+                    object_class, detection_confidence, incident_risk_score, risk_factors_json,
+                    rule_id, sha256_hash, operator_notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Automated Evidence Package', ?)
+            """, (f"EVP-{alert_id}", alert_id, camera_id, snapshot_path, clip_path,
+                  category.lower(), float(ai_confidence), float(incident_risk_score),
+                  risk_factors_json, rule_id, sha256, now))
+
+        row = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_protect_alerts(
+    status: Optional[str] = None,
+    priority: Optional[str] = None,
+    camera_id: Optional[str] = None,
+    is_simulation: Optional[bool] = None,
+    category: Optional[str] = None,
+    exclude_test: bool = True,
+) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_alerts WHERE 1=1"
+        params = []
+        if exclude_test:
+            q += " AND alert_id NOT LIKE 'ALT-UNITTEST%'"
+        if is_simulation is True:
+            q += " AND (title LIKE '[SIMULATION]%' OR camera_id LIKE '%SIM%' OR rule_id LIKE '%SIM%')"
+        elif is_simulation is False:
+            q += " AND (title NOT LIKE '[SIMULATION]%' AND camera_id NOT LIKE '%SIM%' AND rule_id NOT LIKE '%SIM%')"
+        if status and status != "ALL":
+            q += " AND status = ?"
+            params.append(status)
+        if priority and priority != "ALL":
+            q += " AND priority = ?"
+            params.append(priority)
+        if camera_id and camera_id != "ALL":
+            q += " AND camera_id = ?"
+            params.append(camera_id)
+        if category and category != "ALL":
+            cat_upper = category.upper()
+            if "HEALTH" in cat_upper or "DISCONNECT" in cat_upper or "SYSTEM" in cat_upper:
+                q += " AND (rule_id = 'SYS-CONN' OR title LIKE '%Disconnection%' OR title LIKE '%Stream%' OR priority = 'INFORMATIONAL')"
+            elif "INTRUSION" in cat_upper or "ZONE" in cat_upper:
+                q += " AND (rule_id LIKE '%INTRUSION%' OR rule_id = 'RULE-SIM-01' OR rule_id = 'RULE-02' OR title LIKE '%Intrusion%')"
+            elif "SCHEDULE" in cat_upper or "NIGHT" in cat_upper:
+                q += " AND (rule_id = 'RULE-01' OR title LIKE '%Night%' OR title LIKE '%Lockdown%')"
+            elif "ACOUSTIC" in cat_upper or "SHOCK" in cat_upper:
+                q += " AND (rule_id = 'RULE-03' OR title LIKE '%Acoustic%')"
+        q += " ORDER BY timestamp_sec DESC, created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def get_protect_alert_by_id(alert_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve exact alert record by alert_id directly from the database."""
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def update_protect_alert_status(
+    alert_id: str,
+    status: str,
+    notes: str = "",
+    operator_id: str = "SEC-OPERATOR-CURRENT",
+) -> Optional[Dict[str, Any]]:
+    now = _now()
+    status_upper = status.upper()
+    with get_db_connection() as conn:
+        conn.execute("""
+            UPDATE protect_alerts SET status = ?, reviewer_notes = ?, updated_at = ? WHERE alert_id = ?
+        """, (status_upper, notes, now, alert_id))
+
+        rev_id = f"REV-{alert_id[:8]}-{uuid.uuid4().hex[:8].upper()}"
+        conn.execute("""
+            INSERT INTO protect_review_history (
+                review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
+            ) VALUES (?, ?, ?, 'Security Operator', ?, ?, ?)
+        """, (rev_id, alert_id, operator_id, status_upper, notes or f"Marked {status_upper}", now))
+
+        log_investigator_action("PROTECT Alert status updated", "ProtectAlert", alert_id,
+                               f"Status: {status_upper} by {operator_id}", conn=conn)
+        row = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def increase_protect_alert_priority(
+    alert_id: str,
+    operator_id: str = "SEC-OPERATOR-CURRENT",
+    reason: str = "Operator threat reassessment",
+) -> Optional[Dict[str, Any]]:
+    """Escalate alert priority to the next severity tier with complete audit trail."""
+    now = _now()
+    tier_map = {"INFORMATIONAL": "LOW", "LOW": "MEDIUM", "MEDIUM": "HIGH", "HIGH": "CRITICAL", "CRITICAL": "CRITICAL"}
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT priority, incident_risk_score FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        if not row:
+            return None
+        cur_prio = row["priority"].upper()
+        new_prio = tier_map.get(cur_prio, "HIGH")
+        new_risk = max(float(row["incident_risk_score"]), 88.0 if new_prio == "CRITICAL" else (72.0 if new_prio == "HIGH" else 50.0))
+
+        conn.execute("""
+            UPDATE protect_alerts SET priority = ?, incident_risk_score = ?, updated_at = ? WHERE alert_id = ?
+        """, (new_prio, new_risk, now, alert_id))
+
+        rev_id = f"REV-{alert_id[:8]}-{uuid.uuid4().hex[:8].upper()}"
+        conn.execute("""
+            INSERT INTO protect_review_history (
+                review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
+            ) VALUES (?, ?, ?, 'Security Operator', 'INCREASE_PRIORITY', ?, ?)
+        """, (rev_id, alert_id, operator_id, f"Elevated {cur_prio} -> {new_prio}: {reason}", now))
+
+        log_investigator_action("PROTECT Priority Increased", "ProtectAlert", alert_id,
+                               f"From {cur_prio} to {new_prio}", conn=conn)
+        res = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(res) if res else None
+
+
+def assign_protect_alert_operator(
+    alert_id: str,
+    operator_id: str = "SEC-OPERATOR-CURRENT",
+) -> Optional[Dict[str, Any]]:
+    """Assign alert and incident investigation ownership to the current operator."""
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            UPDATE protect_alerts SET acknowledged_by = ?, updated_at = ? WHERE alert_id = ?
+        """, (operator_id, now, alert_id))
+
+        conn.execute("""
+            UPDATE protect_incidents SET assigned_to = ?, updated_at = ?
+            WHERE incident_id = (SELECT incident_id FROM protect_alerts WHERE alert_id = ?)
+        """, (operator_id, now, alert_id))
+
+        rev_id = f"REV-{alert_id[:8]}-{uuid.uuid4().hex[:8].upper()}"
+        conn.execute("""
+            INSERT INTO protect_review_history (
+                review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
+            ) VALUES (?, ?, ?, 'Security Operator', 'ASSIGN_OPERATOR', ?, ?)
+        """, (rev_id, alert_id, operator_id, f"Assigned case to {operator_id}", now))
+
+        res = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(res) if res else None
+
+
+def save_protect_event(
+    event_id: str,
+    camera_id: str,
+    event_type: str,
+    timestamp_str: str,
+    timestamp_sec: float,
+    confidence: float = 0.85,
+    visual_observation_id: str = "",
+    acoustic_event_id: str = "",
+    details: str = "",
+    multimodal_correlated: int = 0,
+) -> Dict[str, Any]:
+    """Persist an individual surveillance detection or acoustic event into protect_events."""
+    now = _now()
+    with get_db_connection() as conn:
+        _ensure_protect_camera_exists(conn, camera_id)
+        conn.execute("""
+            INSERT OR REPLACE INTO protect_events (
+                event_id, camera_id, event_type, visual_observation_id, acoustic_event_id,
+                timestamp_str, timestamp_sec, confidence, multimodal_correlated, details, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            event_id, camera_id, event_type, visual_observation_id, acoustic_event_id,
+            timestamp_str, float(timestamp_sec), float(confidence), int(multimodal_correlated),
+            details, now
+        ))
+        row = conn.execute("SELECT * FROM protect_events WHERE event_id = ?", (event_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_protect_events(camera_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+    """Retrieve surveillance events from protect_events table."""
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_events WHERE 1=1"
+        params = []
+        if camera_id and camera_id != "ALL":
+            q += " AND camera_id = ?"
+            params.append(camera_id)
+        q += " ORDER BY timestamp_sec DESC, created_at DESC LIMIT ?"
+        params.append(limit)
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def record_protect_notification(
+    notification_id: str,
+    alert_id: str,
+    channel: str,
+    recipient: str,
+    payload_json: str = "{}",
+    delivery_status: str = "DELIVERED",
+) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO protect_notifications (
+                notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (notification_id, alert_id, channel, recipient, payload_json, delivery_status, now))
+
+
+def get_protect_notifications(alert_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        # Self-healing synchronization: guarantee every alert has its associated notification
+        unnotified = conn.execute("""
+            SELECT a.* FROM protect_alerts a
+            LEFT JOIN protect_notifications n ON a.alert_id = n.alert_id
+            WHERE n.notification_id IS NULL
+        """).fetchall()
+        if unnotified:
+            now_str = _now()
+            for a in unnotified:
+                aid = a["alert_id"]
+                cid = a["camera_id"]
+                title = a["title"]
+                prio = a["priority"]
+                rid = a["rule_id"] or ""
+                ts = a["timestamp_str"]
+                is_sim = "SIM" in cid.upper() or "[SIMULATION]" in title.upper()
+                notif_id = f"NOTIF-{aid}"
+                channel = "SIMULATION_SANDBOX" if is_sim else "IN_APP"
+                recipient = "Security Operator (Simulation Sandbox - Isolated)" if is_sim else "Security Operator Console"
+                delivery_status = "SIMULATED" if is_sim else "DELIVERED"
+                payload = json.dumps({
+                    "title": title,
+                    "priority": prio,
+                    "camera_id": cid,
+                    "rule_id": rid,
+                    "timestamp": ts,
+                })
+                conn.execute("""
+                    INSERT OR IGNORE INTO protect_notifications (
+                        notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (notif_id, aid, channel, recipient, payload, delivery_status, now_str))
+
+        q = "SELECT * FROM protect_notifications WHERE 1=1"
+        params = []
+        if alert_id:
+            q += " AND alert_id = ?"
+            params.append(alert_id)
+        q += " ORDER BY sent_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+# -------------------------------------------------------------
+# THREAT ASSESSMENT, ACKNOWLEDGEMENT & ESCALATION PERSISTENCE
+# -------------------------------------------------------------
+
+def update_protect_alert_read_status(
+    alert_id: str,
+    user_id: str = "OP-CONSOLE",
+    user_name: str = "Security Operator",
+) -> Dict[str, Any]:
+    """Record that an investigator opened/read an alert notification. Does NOT acknowledge responsibility."""
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            UPDATE protect_alerts
+            SET read_at = CASE WHEN read_at = '' OR read_at IS NULL THEN ? ELSE read_at END,
+                acknowledgement_status = CASE WHEN acknowledgement_status = 'PENDING' OR acknowledgement_status = 'GENERATED' THEN 'READ' ELSE acknowledgement_status END,
+                updated_at = ?
+            WHERE alert_id = ?
+        """, (now, now, alert_id))
+
+        conn.execute("""
+            UPDATE protect_acknowledgements
+            SET read_at = CASE WHEN read_at = '' OR read_at IS NULL THEN ? ELSE read_at END,
+                action_taken = CASE WHEN action_taken = 'DELIVERED' THEN 'READ' ELSE action_taken END
+            WHERE alert_id = ?
+        """, (now, alert_id))
+
+        row = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def record_protect_acknowledgement(
+    alert_id: str,
+    user_id: Optional[str] = None,
+    user_name: Optional[str] = None,
+    user_role: str = "Security Operator",
+    action: str = "ACKNOWLEDGED",
+    notes: str = "",
+    operator_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Explicit human operator acknowledgement or resolution of an alert. Stops escalation timers."""
+    now = _now()
+    action_upper = action.upper()
+    u_id = operator_id or user_id or "SEC-OPERATOR"
+    u_name = user_name or u_id or "Security Operator"
+
+    with get_db_connection() as conn:
+        alert = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        if not alert:
+            return {}
+
+        delivered_at_str = alert["created_at"]
+        resp_sec = 0.0
+        try:
+            from datetime import datetime
+            t_deliv = datetime.strptime(delivered_at_str[:19], "%Y-%m-%d %H:%M:%S")
+            t_ack = datetime.strptime(now[:19], "%Y-%m-%d %H:%M:%S")
+            resp_sec = max(0.0, (t_ack - t_deliv).total_seconds())
+        except Exception:
+            pass
+
+        # 1. Update protect_acknowledgements
+        conn.execute("""
+            INSERT INTO protect_acknowledgements (
+                ack_id, alert_id, user_id, user_name, user_role, delivered_at, read_at,
+                acknowledged_at, response_time_seconds, action_taken, notes, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(ack_id) DO UPDATE SET
+                acknowledged_at = excluded.acknowledged_at,
+                action_taken = excluded.action_taken,
+                response_time_seconds = excluded.response_time_seconds,
+                notes = excluded.notes
+        """, (f"ACK-{alert_id}", alert_id, u_id, u_name, user_role,
+              alert["created_at"], now, now, resp_sec, action_upper, notes, now))
+
+        # 2. Update protect_alerts status
+        new_status = "RESOLVED" if action_upper == "RESOLVED" else ("FALSE_POSITIVE" if action_upper == "FALSE_POSITIVE" else "ACKNOWLEDGED")
+        conn.execute("""
+            UPDATE protect_alerts
+            SET status = ?,
+                acknowledgement_status = ?,
+                acknowledged_at = ?,
+                acknowledged_by = ?,
+                reviewer_notes = ?,
+                updated_at = ?
+            WHERE alert_id = ?
+        """, (new_status, action_upper, now, u_id, notes, now, alert_id))
+
+        # 3. Stop and acknowledge any pending escalation timer
+        conn.execute("""
+            UPDATE protect_escalations
+            SET status = 'CANCELLED_ACKNOWLEDGED',
+                action_notes = ?
+            WHERE alert_id = ? AND status = 'PENDING'
+        """, (f"Escalation cancelled: Acknowledged by {u_name}", alert_id))
+
+        # 4. Record human-in-the-loop review history
+        conn.execute("""
+            INSERT INTO protect_review_history (
+                review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (f"REV-{alert_id[:8]}-{datetime.now().strftime('%H%M%S%f')[:6]}",
+              alert_id, u_name, user_role, action_upper, notes, now))
+
+        log_investigator_action(
+            f"PROTECT Alert {action_upper}", "ProtectAlert", alert_id,
+            f"By {u_name} ({user_role}): {notes}", conn=conn
+        )
+
+        row = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def approve_emergency_escalation(
+    alert_id: str,
+    approved_by: Optional[str] = None,
+    reviewer_role: str = "Authorized Security Operator",
+    reason: str = "",
+    protocol_reference: str = "EOP-SEC-01",
+    is_simulation: bool = False,
+    operator_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Authorized operator approval for emergency service communication. Strictly audited."""
+    now = _now()
+    officer = operator_id or approved_by or "SEC-OFFICER-HQ"
+    dispatch_ref = f"SIM-DISP-{alert_id[:8]}" if is_simulation else f"EMERG-SEC-{alert_id[:8]}-{datetime.now().strftime('%H%M%S')}"
+
+    with get_db_connection() as conn:
+        alert = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        if not alert:
+            return {}
+
+        conn.execute("""
+            UPDATE protect_alerts
+            SET emergency_approval_status = 'APPROVED',
+                emergency_approved_by = ?,
+                emergency_approved_at = ?,
+                emergency_reason = ?,
+                escalation_level = 'LEVEL_3_EMERGENCY',
+                status = 'UNDER_REVIEW',
+                updated_at = ?
+            WHERE alert_id = ?
+        """, (officer, now, reason, now, alert_id))
+
+        conn.execute("""
+            INSERT INTO protect_escalations (
+                escalation_id, alert_id, incident_id, camera_id, from_level, to_level,
+                triggered_by, deadline_timestamp, escalated_at, supervisor_name, status, action_notes
+            ) VALUES (?, ?, ?, ?, 'LEVEL_2_SUPERVISOR', 'LEVEL_3_EMERGENCY', 'MANUAL_OPERATOR', ?, ?, ?, 'ESCALATED', ?)
+        """, (f"ESC-EMERG-{alert_id}", alert_id, alert["incident_id"] or "", alert["camera_id"],
+              now, now, officer, f"Emergency Dispatch Approved ({dispatch_ref}): {reason}"))
+
+        conn.execute("""
+            INSERT INTO protect_review_history (
+                review_id, alert_id, reviewer_name, reviewer_role, action, reason, dispatch_reference, timestamp
+            ) VALUES (?, ?, ?, ?, 'EMERGENCY_DISPATCH_APPROVED', ?, ?, ?)
+        """, (f"REV-EMERG-{alert_id[:8]}", alert_id, officer, reviewer_role, reason, dispatch_ref, now))
+
+        log_investigator_action(
+            "PROTECT Emergency Escalation Approved", "ProtectAlert", alert_id,
+            f"Approved by {officer} ({reviewer_role}) under protocol {protocol_reference}. Ref: {dispatch_ref}",
+            conn=conn
+        )
+
+        row = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        res = dict(row) if row else {}
+        res["dispatch_reference"] = dispatch_ref
+        res["protocol"] = protocol_reference
+        return res
+
+
+def check_and_process_escalation_deadlines() -> int:
+    """Scan and process expired escalation timers. Safe to invoke on every turn and across restarts. Returns count of elevated alerts."""
+    from datetime import datetime
+    now_dt = datetime.now()
+    now_str = _now()
+    escalated_count = 0
+
+    with get_db_connection() as conn:
+        pending = conn.execute("""
+            SELECT e.*, a.title, a.priority, a.camera_id as cam_id, a.acknowledgement_status
+            FROM protect_escalations e
+            JOIN protect_alerts a ON e.alert_id = a.alert_id
+            WHERE e.status = 'PENDING' AND e.deadline_timestamp != ''
+        """).fetchall()
+
+        for esc in pending:
+            deadline_str = esc["deadline_timestamp"]
+            try:
+                deadline_dt = datetime.strptime(deadline_str[:19], "%Y-%m-%d %H:%M:%S")
+            except Exception:
+                continue
+
+            if now_dt >= deadline_dt:
+                aid = esc["alert_id"]
+                cid = esc["cam_id"]
+                title = esc["title"]
+                prio = esc["priority"]
+                sup_name = esc["supervisor_name"]
+
+                # Mark escalated in protect_escalations
+                conn.execute("""
+                    UPDATE protect_escalations
+                    SET status = 'ESCALATED',
+                        escalated_at = ?,
+                        action_notes = 'Response deadline exceeded: Escalated to Designated Supervisor'
+                    WHERE escalation_id = ?
+                """, (now_str, esc["escalation_id"]))
+
+                # Update alert escalation level
+                conn.execute("""
+                    UPDATE protect_alerts
+                    SET escalation_level = 'LEVEL_2_SUPERVISOR',
+                        escalated_at = ?,
+                        escalated_by = 'SYSTEM_TIMEOUT_ENGINE',
+                        status = 'ESCALATED',
+                        updated_at = ?
+                    WHERE alert_id = ?
+                """, (now_str, now_str, aid))
+
+                # Insert supervisor notification
+                notif_id = f"NOTIF-ESC-{aid}"
+                is_sim = "SIM" in cid.upper() or "[SIMULATION]" in title.upper()
+                conn.execute("""
+                    INSERT OR IGNORE INTO protect_notifications (
+                        notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
+                    ) VALUES (?, ?, ?, ?, ?, 'DELIVERED', ?)
+                """, (
+                    notif_id, aid,
+                    "SIMULATION_SANDBOX" if is_sim else "SUPERVISOR_CONSOLE",
+                    f"{sup_name} (Emergency Escalation Desk)",
+                    json.dumps({
+                        "title": f"🚨 ESCALATED UNACKNOWLEDGED ALERT: {title}",
+                        "priority": prio,
+                        "camera_id": cid,
+                        "escalation_reason": "Operator response deadline exceeded without acknowledgement",
+                    }),
+                    now_str,
+                ))
+
+                # Review history log
+                conn.execute("""
+                    INSERT INTO protect_review_history (
+                        review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
+                    ) VALUES (?, ?, 'SYSTEM_TIMEOUT_ENGINE', 'Automated Escalation Daemon', 'ESCALATED_TO_SUPERVISOR_TIMEOUT',
+                              'Response deadline exceeded without operator acknowledgement', ?)
+                """, (f"REV-TIMEOUT-{aid[:8]}", aid, now_str))
+
+                escalated_count += 1
+
+        return escalated_count
+
+
+def get_or_create_active_incident(
+    camera_id: str,
+    event_type: str,
+    track_id: str = "Untracked",
+    confidence: float = 0.85,
+    risk_score: float = 65.0,
+    window_sec: float = 30.0,
+    title_prefix: str = "",
+) -> Dict[str, Any]:
+    """Find an active ongoing incident for this camera and track, or create a new parent incident."""
+    now = _now()
+    with get_db_connection() as conn:
+        _ensure_protect_camera_exists(conn, camera_id)
+        recent = conn.execute("""
+            SELECT * FROM protect_incidents
+            WHERE primary_camera_id = ? AND status = 'ACTIVE'
+            ORDER BY updated_at DESC LIMIT 1
+        """, (camera_id,)).fetchone()
+
+        if recent:
+            inc_d = dict(recent)
+            try:
+                rel_alerts = json.loads(inc_d.get("related_alert_ids_json", "[]"))
+            except Exception:
+                rel_alerts = []
+            try:
+                part_cams = json.loads(inc_d.get("participating_cameras_json", "[]"))
+            except Exception:
+                part_cams = [camera_id]
+
+            new_risk = max(float(inc_d.get("incident_risk_score", 0.0)), float(risk_score))
+            conn.execute("""
+                UPDATE protect_incidents
+                SET incident_risk_score = ?, updated_at = ?
+                WHERE incident_id = ?
+            """, (new_risk, now, inc_d["incident_id"]))
+
+            inc_d["incident_risk_score"] = new_risk
+            inc_d["related_alert_ids"] = rel_alerts
+            inc_d["participating_cameras"] = part_cams
+            return inc_d
+
+        ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+        inc_id = f"INC-{camera_id}-{ts_tag}"
+        sev = "CRITICAL" if risk_score >= 85 else ("HIGH" if risk_score >= 65 else "MEDIUM")
+        inc_title = f"{title_prefix or 'Security Incident'}: {event_type} on {camera_id}"
+        inc_summary = f"Continuous {event_type} activity detected on {camera_id} [{track_id}]."
+
+        conn.execute("""
+            INSERT INTO protect_incidents (
+                incident_id, title, summary, primary_camera_id, participating_cameras_json,
+                related_alert_ids_json, severity, incident_risk_score, status, human_review_status,
+                assigned_to, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, 'ACTIVE', 'PENDING', '', ?, ?)
+        """, (
+            inc_id, inc_title, inc_summary, camera_id, json.dumps([camera_id]),
+            sev, float(risk_score), now, now
+        ))
+        row = conn.execute("SELECT * FROM protect_incidents WHERE incident_id = ?", (inc_id,)).fetchone()
+        d = dict(row) if row else {}
+        d["related_alert_ids"] = []
+        d["participating_cameras"] = [camera_id]
+        return d
+
+
+def save_protect_incident(
+    incident_id: str,
+    title: str,
+    summary: str,
+    primary_camera_id: str,
+    participating_cameras: List[str],
+    related_alert_ids: List[str],
+    severity: str = "MEDIUM",
+    incident_risk_score: float = 0.0,
+    status: str = "ACTIVE",
+    assigned_to: str = "",
+) -> Dict[str, Any]:
+    """Persist a multi-camera correlated security incident."""
+    now = _now()
+    with get_db_connection() as conn:
+        _ensure_protect_camera_exists(conn, primary_camera_id)
+        conn.execute("""
+            INSERT OR REPLACE INTO protect_incidents (
+                incident_id, title, summary, primary_camera_id, participating_cameras_json,
+                related_alert_ids_json, severity, incident_risk_score, status, human_review_status,
+                assigned_to, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
+        """, (
+            incident_id, title, summary, primary_camera_id,
+            json.dumps(participating_cameras), json.dumps(related_alert_ids),
+            severity, float(incident_risk_score), status, assigned_to, now, now
+        ))
+
+        # Associate incident_id back to participating alerts
+        for aid in related_alert_ids:
+            conn.execute("UPDATE protect_alerts SET incident_id = ? WHERE alert_id = ?", (incident_id, aid))
+
+        row = conn.execute("SELECT * FROM protect_incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+        if not row:
+            return {}
+        d = dict(row)
+        d["participating_cameras"] = participating_cameras
+        d["related_alert_ids"] = related_alert_ids
+        return d
+
+
+def get_protect_incidents(status: Optional[str] = None, exclude_test: bool = True) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_incidents WHERE 1=1"
+        params = []
+        if status and status != "ALL":
+            q += " AND status = ?"
+            params.append(status)
+        if exclude_test:
+            q += " AND incident_id NOT LIKE '%TEST%'"
+        q += " ORDER BY incident_risk_score DESC, created_at DESC"
+        rows = [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+        for d in rows:
+            try:
+                d["participating_cameras"] = json.loads(d.get("participating_cameras_json", "[]"))
+            except Exception:
+                d["participating_cameras"] = []
+            try:
+                d["related_alert_ids"] = json.loads(d.get("related_alert_ids_json", "[]"))
+            except Exception:
+                d["related_alert_ids"] = []
+        return rows
+
+
+def get_protect_incident_by_id(incident_id: str) -> Optional[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM protect_incidents WHERE incident_id = ?", (incident_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["participating_cameras"] = json.loads(d.get("participating_cameras_json", "[]"))
+        except Exception:
+            d["participating_cameras"] = []
+        try:
+            d["related_alert_ids"] = json.loads(d.get("related_alert_ids_json", "[]"))
+        except Exception:
+            d["related_alert_ids"] = []
+        return d
+
+
+def get_protect_review_history(alert_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_review_history WHERE 1=1"
+        params = []
+        if alert_id:
+            q += " AND alert_id = ?"
+            params.append(alert_id)
+        q += " ORDER BY timestamp DESC"
+        rows = [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+        for r in rows:
+            r["action_taken"] = r.get("action", "")
+            r["performed_by"] = r.get("reviewer_name", "")
+            r["reason_or_notes"] = r.get("reason", "")
+            r["created_at"] = r.get("timestamp", "")
+        return rows
+
+
+def get_protect_acknowledgements(alert_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_acknowledgements WHERE 1=1"
+        params = []
+        if alert_id:
+            q += " AND alert_id = ?"
+            params.append(alert_id)
+        q += " ORDER BY created_at DESC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def get_protect_escalations(alert_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_escalations WHERE 1=1"
+        params = []
+        if alert_id:
+            q += " AND alert_id = ?"
+            params.append(alert_id)
+        q += " ORDER BY deadline_timestamp ASC"
+        return [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def get_protect_evidence_package(alert_id: str) -> Optional[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM protect_evidence WHERE alert_id = ?", (alert_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["ai_confidence"] = d.get("detection_confidence", 0.0)
+        d["evidence_id"] = d.get("evidence_pkg_id", "")
+        return d
+
+
+def get_protect_review_history(alert_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_review_history WHERE 1=1"
+        params = []
+        if alert_id:
+            q += " AND alert_id = ?"
+            params.append(alert_id)
+        q += " ORDER BY timestamp DESC"
+        rows = [dict(r) for r in conn.execute(q, tuple(params)).fetchall()]
+        for r in rows:
+            r["action_taken"] = r.get("action", "")
+            r["performed_by"] = r.get("reviewer_name", "")
+            r["reason_or_notes"] = r.get("reason", "")
+            r["created_at"] = r.get("timestamp", "")
+        return rows

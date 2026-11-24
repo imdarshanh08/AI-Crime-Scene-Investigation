@@ -13,6 +13,11 @@ from pathlib import Path
 # Project root (the folder that contains app.py).
 ROOT = Path(__file__).resolve().parent.parent
 
+# Set Ultralytics config dir to local workspace to avoid AppData permissions restrictions
+ULTRALYTICS_CONFIG_DIR = ROOT / ".ultralytics"
+ULTRALYTICS_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("YOLO_CONFIG_DIR", str(ULTRALYTICS_CONFIG_DIR))
+
 # ---------------------------------------------------------------------------
 # Storage layout (unchanged from earlier versions so existing cases keep working)
 # ---------------------------------------------------------------------------
@@ -24,6 +29,22 @@ PHOTO_EVIDENCE_DIR = OUTPUT_DIR / "photo_evidence"
 AUDIO_EVIDENCE_DIR = OUTPUT_DIR / "audio_evidence"
 REPORTS_DIR = OUTPUT_DIR / "reports"
 GRAPHS_DIR = OUTPUT_DIR / "evidence_graphs"
+AUTHENTICITY_DIR = OUTPUT_DIR / "authenticity_visualizations"
+ACOUSTIC_DIR = OUTPUT_DIR / "acoustic_spectrograms"
+ENHANCED_MEDIA_DIR = OUTPUT_DIR / "enhanced_media"
+DOCUMENTS_DIR = OUTPUT_DIR / "document_artifacts"
+HYPOTHESIS_DIR = OUTPUT_DIR / "hypothesis_reports"
+COVERAGE_DIR = OUTPUT_DIR / "coverage_reports"
+FIND_DIR = OUTPUT_DIR / "find_evidence"
+FIND_CROPS_DIR = FIND_DIR / "crops"
+FIND_HOME_DIR = FIND_DIR / "home"
+FIND_SHOP_DIR = FIND_DIR / "shop"
+FIND_REF_IMAGES_DIR = FIND_DIR / "reference_images"
+PROTECT_DIR = OUTPUT_DIR / "protect_evidence"
+PROTECT_SNAPSHOTS_DIR = PROTECT_DIR / "snapshots"
+PROTECT_CLIPS_DIR = PROTECT_DIR / "clips"
+PROTECT_AUDIO_DIR = PROTECT_DIR / "audio"
+PROTECT_SIMULATION_UPLOADS_DIR = PROTECT_DIR / "sim_uploads"
 ARCHIVE_DIR = ROOT / "archived_videos"
 DATABASE_DIR = ROOT / "database"
 LOG_DIR = OUTPUT_DIR / "logs"
@@ -35,7 +56,11 @@ CROSS_MODAL_DB_PATH = OUTPUT_DIR / "evidence_graph_relationships.db"
 
 ALL_DIRS = [
     UPLOAD_DIR, OUTPUT_DIR, EVIDENCE_FRAMES_DIR, ANNOTATED_VIDEOS_DIR, PHOTO_EVIDENCE_DIR,
-    AUDIO_EVIDENCE_DIR, REPORTS_DIR, GRAPHS_DIR, DATABASE_DIR, LOG_DIR,
+    AUDIO_EVIDENCE_DIR, REPORTS_DIR, GRAPHS_DIR, AUTHENTICITY_DIR, ACOUSTIC_DIR,
+    ENHANCED_MEDIA_DIR, DOCUMENTS_DIR, HYPOTHESIS_DIR, COVERAGE_DIR,
+    FIND_DIR, FIND_CROPS_DIR, FIND_HOME_DIR, FIND_SHOP_DIR, FIND_REF_IMAGES_DIR,
+    PROTECT_DIR, PROTECT_SNAPSHOTS_DIR, PROTECT_CLIPS_DIR, PROTECT_AUDIO_DIR, PROTECT_SIMULATION_UPLOADS_DIR,
+    DATABASE_DIR, LOG_DIR,
 ]
 for _d in ALL_DIRS:
     _d.mkdir(parents=True, exist_ok=True)

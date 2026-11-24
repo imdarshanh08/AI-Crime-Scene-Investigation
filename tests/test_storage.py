@@ -28,9 +28,9 @@ class StorageTests(TempDatabaseCase):
         self.assertEqual(len(db_manager.get_audit_logs(None)), 0)
 
     def test_migrations_applied_and_idempotent(self):
-        self.assertEqual(db_manager.get_schema_version(), 3)
+        self.assertEqual(db_manager.get_schema_version(), max(v for v, _, _ in db_manager.MIGRATIONS))
         db_manager.init_database()  # second run must be a no-op
-        self.assertEqual(db_manager.get_schema_version(), 3)
+        self.assertEqual(db_manager.get_schema_version(), max(v for v, _, _ in db_manager.MIGRATIONS))
         self._register()
         src = db_manager.get_all_sources()[0]
         for col in ("recorded_start", "location", "processing_status"):

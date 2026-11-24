@@ -32,7 +32,19 @@ class TimebaseTests(unittest.TestCase):
         self.assertEqual((order, overlap), ("overlaps", 5.0))
 
 
-def scenario(location_b="Lobby", investigator=None, events=None, members=None):
+def association(a_src, a_trk, b_src, b_trk, order="a_before_b", ok=1, sim=0.78, status="Pending", gap=40.0,
+                band="Strong candidate"):
+    return {"association_id": f"ASSOC-{a_trk}-{b_trk}", "source_a": a_src, "track_a": a_trk, "camera_a": "",
+            "source_b": b_src, "track_b": b_trk, "camera_b": "", "object_class": "backpack",
+            "appearance_similarity": sim, "colour_similarity": 0.5, "backbone": "osnet", "time_order": order,
+            "time_gap_seconds": gap, "time_basis": "anchored" if order != "unknown" else "", "transit_ok": ok,
+            "band": band, "reasoning": "test", "review_status": status}
+
+
+DEFAULT_ASSOC = [association("srcA", "CAM-01-T1-backpack", "srcB", "CAM-02-T7-backpack")]
+
+
+def scenario(location_b="Lobby", investigator=None, events=None, members=None, associations=None):
     sources = [source("srcA", "CAM-01", start="2026-11-06 14:30:00", location="Gate"),
                source("srcB", "CAM-02", start="2026-11-06 14:31:00", location=location_b),
                source("srcC", "CAM-03")]  # no verified start time
@@ -50,7 +62,8 @@ def scenario(location_b="Lobby", investigator=None, events=None, members=None):
     return CaseData(sources=sources, observations=frame(rows),
                     events=events if events is not None else pd.DataFrame(),
                     event_members=members if members is not None else pd.DataFrame(),
-                    investigator_links=investigator if investigator is not None else pd.DataFrame())
+                    investigator_links=investigator if investigator is not None else pd.DataFrame(),
+                    track_associations=pd.DataFrame(DEFAULT_ASSOC if associations is None else associations))
 
 
 class GraphEngineTests(unittest.TestCase):
@@ -66,15 +79,34 @@ class GraphEngineTests(unittest.TestCase):
                 self.assertIn(key, d)
             self.assertTrue(d["reasoning"])
 
-    def test_cross_camera_only_on_comparable_clocks(self):
+    def test_associations_become_typed_edges(self):
         eg = build_evidence_graph(scenario())
-        crossed = {(u, v) for u, v, _ in relations(eg, "CROSSED_CAMERA")}
-        self.assertIn(("trk:srcA:CAM-01-T1-backpack", "trk:srcB:CAM-02-T7-backpack"), crossed)
-        # CAM-03 has no verified start time: it must never be linked in time.
-        self.assertFalse(any("srcC" in u or "srcC" in v for u, v in crossed))
-        gap = next(d["gap_seconds"] for u, v, d in relations(eg, "CROSSED_CAMERA"))
-        self.assertAlmostEqual(gap, 40.0)  # A ends 14:30:20, B starts 14:31:00
-        self.assertTrue(all(d["confidence"] < 0.9 for _, _, d in relations(eg, "CROSSED_CAMERA")))
+        crossed = [(u, v, d) for u, v, d in relations(eg, "CROSSED_CAMERA")]
+        self.assertEqual([(u, v) for u, v, _ in crossed],
+                         [("trk:srcA:CAM-01-T1-backpack", "trk:srcB:CAM-02-T7-backpack")])
+        d = crossed[0][2]
+        self.assertEqual((d["origin"], d["status"], d["provenance"]), (S.ORIGIN_AI, "Pending",
+                                                                      ["ASSOC-CAM-01-T1-backpack-CAM-02-T7-backpack"]))
+        # B before A -> edge reversed so it always points forward in time
+        eg = build_evidence_graph(scenario(associations=[association("srcB", "CAM-02-T7-backpack", "srcA",
+                                                                     "CAM-01-T1-backpack", order="b_before_a")]))
+        self.assertEqual([(u, v) for u, v, _ in relations(eg, "CROSSED_CAMERA")],
+                         [("trk:srcA:CAM-01-T1-backpack", "trk:srcB:CAM-02-T7-backpack")])
+
+    def test_unknown_timing_is_only_possible_same_object(self):
+        eg = build_evidence_graph(scenario(associations=[association(
+            "srcA", "CAM-01-T1-backpack", "srcC", "CAM-03-T2-backpack", order="unknown", ok=None, band="Needs review")]))
+        self.assertEqual(relations(eg, "CROSSED_CAMERA"), [])
+        self.assertEqual(len(relations(eg, "POSSIBLY_SAME_OBJECT")), 1)
+
+    def test_rejected_association_excluded_and_infeasible_approval_flagged(self):
+        eg = build_evidence_graph(scenario(associations=[association(
+            "srcA", "CAM-01-T1-backpack", "srcB", "CAM-02-T7-backpack", status="Rejected")]))
+        self.assertEqual(relations(eg, "CROSSED_CAMERA") + relations(eg, "POSSIBLY_SAME_OBJECT"), [])
+        eg = build_evidence_graph(scenario(associations=[association(
+            "srcA", "CAM-01-T1-backpack", "srcB", "CAM-02-T7-backpack", ok=0, status="Approved",
+            band="Timing conflict")]))
+        self.assertIn("transit-infeasible", {c["kind"] for c in eg.contradictions})
 
     def test_speech_heard_during_and_supports(self):
         eg = build_evidence_graph(scenario())

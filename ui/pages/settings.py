@@ -13,6 +13,7 @@ from services.media import media_processor
 from storage import db_manager
 from ui.components import page_header
 from ui.state import device_info, sync_session_from_database
+from ui.views.association_view import render_transit_settings
 
 
 def _sources_registry():
@@ -139,6 +140,8 @@ def render():
     page_header("Settings", "Evidence-source details, processing hardware, sample data and case reset.",
                 eyebrow="Administration")
     _sources_registry()
+    st.divider()
+    render_transit_settings()
     st.divider()
     _hardware()
     st.divider()

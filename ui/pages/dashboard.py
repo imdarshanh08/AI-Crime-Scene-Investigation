@@ -1,15 +1,18 @@
 """Investigation dashboard: case status at a glance. Every figure is read from the case data."""
 
+import base64
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from core.config import REPORTS_DIR
+from core.config import ANNOTATED_VIDEOS_DIR, REPORTS_DIR
 from services.evidence_graph import analysis as A
 from services.evidence_graph import schema as S
+from services.evidence_graph.visualization import render_graph_html
 from services.media import media_processor
+from services.reports.report_generator import build_video_analytical_summaries
 from storage import db_manager
 from ui.components import page_header, workflow_strip
 from ui.state import get_evidence_graph
@@ -43,9 +46,15 @@ def _integrity_audit(sources):
             "total": len(sources), "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 
 
+def _iframe(html: str, height: int = 580) -> None:
+    encoded = base64.b64encode(html.encode("utf-8")).decode("ascii")
+    st.iframe(f"data:text/html;base64,{encoded}", height=height)
+
+
 def render():
-    page_header("Investigation dashboard", "Current state of the case: evidence intake, analysis, review and reporting.",
-                eyebrow="Overview")
+    page_header("Forensic Investigation Console", 
+                "Unified Multimodal Intelligence: Synchronized CCTV Surveillance, Deep Graph Linking, and Incident Reconstruction.",
+                eyebrow="Central Command")
 
     sources = db_manager.get_all_sources()
     obs = db_manager.get_all_observations_df()
@@ -73,66 +82,150 @@ def render():
     ])
 
     m = st.columns(7)
-    m[0].metric("Evidence files", len(sources))
-    m[1].metric("CCTV processed", f"{processed} / {len(cctv)}")
-    m[2].metric("Objects detected", visual)
-    m[3].metric("Events extracted", events)
-    m[4].metric("Audio segments", audio_segments)
-    m[5].metric("Relationships", evidential, help="Evidential graph relationships (registry links excluded).")
-    m[6].metric("Pending review", pending)
+    m[0].metric("Evidence Files", len(sources))
+    m[1].metric("CCTV Feeds", f"{processed} / {len(cctv)}")
+    m[2].metric("Objects Detected", visual)
+    m[3].metric("Events Extracted", events)
+    m[4].metric("Audio Segments", audio_segments)
+    m[5].metric("Graph Edges", evidential, help="Evidential graph relationships.")
+    m[6].metric("Pending Review", pending)
 
-    left, right = st.columns([3, 2], gap="large")
+    # -------------------------------------------------------------
+    # 5-CAMERA LIVE SURVEILLANCE MATRIX
+    # -------------------------------------------------------------
+    st.markdown("""
+    <div style="margin-top: 24px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: flex-end;">
+        <div>
+            <div style="font-family: 'JetBrains Mono'; font-size: 11px; color: #38bdf8; font-weight: 700; text-transform: uppercase;">SURVEILLANCE COVERAGE MATRIX</div>
+            <div style="font-size: 17px; font-weight: 700; color: #f8fafc;">Active Synchronized CCTV Camera Network (5 Feeds)</div>
+        </div>
+        <div style="font-size: 11px; color: #10b981; font-family: 'JetBrains Mono'; display: flex; align-items: center; gap: 6px;">
+            <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981;"></span>
+            <span>TIMEBASE ANCHORED // SHARED LOCAL CLOCK</span>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    if cctv:
+        # Show cameras in a 5-column or 3-2 grid
+        c_cols = st.columns(min(len(cctv), 5))
+        for idx, s in enumerate(cctv[:5]):
+            with c_cols[idx]:
+                cam_id = s.get("camera_id", f"CAM-0{idx+1}")
+                loc = s.get("location") or "Unassigned Area"
+                dur = float(s.get("duration_seconds", 0.0) or 0.0)
+                fps = float(s.get("fps", 0.0) or 25.0)
+                w = int(s.get("width", 0) or 0)
+                h = int(s.get("height", 0) or 0)
+                sid = s.get("source_id", "")
+                
+                # Count observations for this camera
+                cam_obs_cnt = 0
+                if not obs.empty and "Source ID" in obs.columns:
+                    cam_obs_cnt = int((obs["Source ID"] == sid).sum())
+                
+                st.markdown(f"""
+                <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 10px; margin-bottom: 8px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 4px;">
+                        <span style="font-family:'JetBrains Mono'; font-weight:700; font-size:12px; color:#38bdf8;">📹 {cam_id}</span>
+                        <span style="font-size:10px; background:rgba(56,189,248,0.15); color:#7dd3fc; padding:1px 6px; border-radius:4px; font-weight:600;">{cam_obs_cnt} targets</span>
+                    </div>
+                    <div style="font-size:11px; font-weight:600; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{loc}</div>
+                    <div style="font-size:10px; color:#94a3b8; font-family:'JetBrains Mono'; margin-top:2px;">{w}x{h} @ {fps:.0f}fps · {dur:.1f}s</div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                # Show keyframe thumbnail preview if available
+                meta = media_processor.get_video_metadata(s["file_path"])
+                thumb = meta.get("thumbnail_path")
+                if thumb and Path(thumb).is_file():
+                    st.image(thumb, width="stretch")
+    st.divider()
+
+    # -------------------------------------------------------------
+    # LIVE INTERACTIVE EVIDENCE GRAPH PREVIEW
+    # -------------------------------------------------------------
+    st.markdown("""
+    <div style="margin-top: 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: flex-end;">
+        <div>
+            <div style="font-family: 'JetBrains Mono'; font-size: 11px; color: #38bdf8; font-weight: 700; text-transform: uppercase;">MULTIMODAL INTELLIGENCE GRAPH</div>
+            <div style="font-size: 17px; font-weight: 700; color: #f8fafc;">Live Evidence Graph & Association Network</div>
+        </div>
+        <div style="font-size: 11px; color: #94a3b8;">
+            Zoom, drag, and click nodes to inspect forensic provenance
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    with st.container(border=True):
+        graph_nodes = set(eg.graph.nodes)
+        # Render top 150 items for dashboard responsiveness
+        dashboard_html = render_graph_html(
+            eg,
+            nodes=list(graph_nodes)[:180],
+            layout="Force-directed",
+            show_thumbnails=True,
+            show_edge_labels=False,
+            height_px=540
+        )
+        _iframe(dashboard_html, height=550)
+        
+        c_g1, c_g2, c_g3 = st.columns([1, 1, 1])
+        c_g1.page_link("ui/pages/evidence_graph.py", label="Open Full Evidence Graph Explorer", icon=":material/hub:")
+        c_g2.page_link("ui/pages/workstation.py", label="Open Multi-Camera Workstation", icon=":material/view_quilt:")
+        c_g3.page_link("ui/pages/incident_reconstruction.py", label="Open Natural Language Query Assistant", icon=":material/manage_search:")
+
+    st.divider()
+
+    # -------------------------------------------------------------
+    # FORENSIC ACTIVITY SYNOPSES & KEY EVIDENCE
+    # -------------------------------------------------------------
+    left, right = st.columns([1.1, 1.0], gap="large")
     with left:
-        st.subheader("Key evidence")
-        st.caption("Ranked by betweenness centrality: items that connect otherwise separate parts of the case.")
+        st.subheader("CCTV Video Analytical Summaries")
+        st.caption("Automated forensic synopsis compiled per camera for court-ready investigative reporting.")
+        summaries = build_video_analytical_summaries(sources, obs)
+        if summaries:
+            for vid in summaries:
+                with st.expander(f"📹 {vid['camera_id']} ({vid['duration_str']} | {vid['total_detections']} Detections)"):
+                    st.markdown(f"**Target Breakdown**: *{vid['class_summary']}* ({vid['tracks_summary']})")
+                    st.markdown(f"**Active Timestamp Window**: `{vid['active_window']}`")
+                    st.info(vid["narrative"].replace("<b>", "**").replace("</b>", "**").replace("<i>", "*").replace("</i>", "*"))
+        else:
+            st.info("No CCTV video feeds processed yet.")
+
+    with right:
+        st.subheader("Key Evidence & Contradiction Alerts")
+        if eg.contradictions:
+            st.warning(f"⚠️ **{len(eg.contradictions)} Investigatory Contradiction(s) Flagged**: Location simultaneity or transit window conflicts detected by graph rules.")
+        
+        st.caption("Ranked by betweenness centrality: items that bridge otherwise separate parts of the investigation.")
         key = A.key_evidence(eg.graph, top_n=6)
         if key:
-            st.dataframe(pd.DataFrame([{"Item": k["label"], "Type": k["type"], "Bridging score": k["betweenness"],
+            st.dataframe(pd.DataFrame([{"Item": k["label"], "Type": k["type"], "Bridging Score": k["betweenness"],
                                         "Connections": k["degree"], "Review": k["status"]} for k in key]),
                          hide_index=True, width="stretch")
         else:
-            st.info("No evidential relationships yet. Analyse footage and reconstruct events to populate the graph.")
-
-        if eg.contradictions:
-            st.warning(f"{len(eg.contradictions)} contradiction(s) detected between pieces of evidence. "
-                       "See Incident Reconstruction or the Evidence Graph.")
-
-        st.subheader("Evidence by camera")
-        if not obs.empty:
-            by_cam = (obs.groupby(["Camera ID", "Modality"]).size().unstack(fill_value=0)
-                      .reset_index().rename(columns={"Camera ID": "Camera / channel"}))
-            st.dataframe(by_cam, hide_index=True, width="stretch")
-        else:
-            st.caption("No observations yet.")
-
-    with right:
-        st.subheader("Recent activity")
-        logs = db_manager.get_audit_logs(limit=10)
-        if logs.empty:
-            st.caption("No activity recorded yet.")
-        else:
-            st.dataframe(logs[["timestamp", "action", "details"]].rename(columns=str.title),
-                         hide_index=True, width="stretch", height=380)
+            st.info("No evidential relationships yet.")
 
     st.divider()
-    st.subheader("Chain of custody")
-    st.caption("SHA-256 recorded at intake. Re-hashing from disk detects any later modification of the stored files.")
+    st.subheader("Chain of Custody & Cryptographic Verification")
+    st.caption("Immutable SHA-256 integrity register recorded upon intake. Re-computing from disk verifies file authenticity.")
     if sources:
         st.dataframe(pd.DataFrame([{
             "Camera / ID": s["camera_id"], "File": s["source_name"], "Modality": s["modality"],
             "Status": s.get("processing_status") or "Registered", "Uploaded": s["upload_time"],
-            "Recording start": s.get("recorded_start") or "Not set", "SHA-256": s["sha256_hash"],
+            "Recording Start": s.get("recorded_start") or "Not set", "SHA-256 Hash": s["sha256_hash"],
         } for s in sources]), hide_index=True, width="stretch")
-        if st.button("Verify integrity of all evidence files", key="btn_run_integrity_audit"):
-            with st.spinner("Re-computing SHA-256 for every stored file..."):
+        if st.button("🔐 Run Cryptographic Evidence Integrity Audit", key="btn_run_integrity_audit", type="primary"):
+            with st.spinner("Streaming cryptographic SHA-256 verification across stored media files..."):
                 st.session_state["last_integrity_audit"] = _integrity_audit(sources)
         audit = st.session_state.get("last_integrity_audit")
         if audit:
             if audit["tampered"] == 0 and audit["missing"] == 0:
-                st.success(f"All {audit['total']} files match their registered hashes (checked {audit['timestamp']}).")
+                st.success(f"✅ All {audit['total']} digital evidence files match registered hashes exactly (Verified: {audit['timestamp']}).")
             else:
-                st.error(f"{audit['tampered']} mismatched and {audit['missing']} missing file(s) "
-                         f"(checked {audit['timestamp']}).")
+                st.error(f"❌ Alert: {audit['tampered']} mismatched and {audit['missing']} missing file(s) (Checked: {audit['timestamp']}).")
             st.dataframe(pd.DataFrame(audit["results"]), hide_index=True, width="stretch")
     else:
         st.info("No evidence registered yet.")

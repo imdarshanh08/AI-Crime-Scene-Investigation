@@ -5,7 +5,7 @@ from datetime import time
 
 import pandas as pd
 
-from tests.test_evidence_graph import scenario
+from tests.test_evidence_graph import association, scenario
 from services.evidence_graph.engine import build_evidence_graph
 from services.reconstruction.query_engine import answer_question, parse_question
 from services.reports import report_generator
@@ -48,6 +48,16 @@ class QueryTests(unittest.TestCase):
         self.assertIn("Direct match", found_by)
         self.assertTrue(any(f.startswith(("CROSSED_CAMERA", "SUPPORTS", "HEARD_DURING")) for f in found_by))
         self.assertTrue(all(row["Evidence status"] for row in r.timeline))
+
+    def test_multi_hop_identity_chain(self):
+        chain = [association("srcA", "CAM-01-T1-backpack", "srcB", "CAM-02-T7-backpack"),
+                 association("srcB", "CAM-02-T7-backpack", "srcC", "CAM-03-T2-backpack", order="unknown", ok=None,
+                             band="Needs review")]
+        eg = build_evidence_graph(scenario(associations=chain))
+        r = answer_question("Show everything related to the backpack on CAM-01", eg)
+        rows = {row["node"]: row["Found by"] for row in r.timeline}
+        self.assertIn("trk:srcC:CAM-03-T2-backpack", rows)
+        self.assertIn("2 hops", rows["trk:srcC:CAM-03-T2-backpack"])
 
     def test_conflict_question_without_conflicts(self):
         r = answer_question("Are there any conflicting observations?", self.eg)

@@ -43,3 +43,11 @@ evidence_graph_starter/
 # Secrets
 .env
 .streamlit/secrets.toml
+# Benchmark datasets (downloaded; research licences, not redistributed)
+datasets/
+
+# Local backups, scratch scripts, model weights and tool caches
+backup_*/
+scratch/
+models/
+.ultralytics/

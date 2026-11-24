@@ -1,27 +1,68 @@
-# AI Crime Scene & CCTV Investigation Assistant
+# TRACE-AI — AI-Powered Visual Intelligence Platform
 
-Multimodal evidence analysis for CCTV footage, scene photographs and audio: detection and
-tracking, speech transcription, a temporal evidence graph, question-driven incident
-reconstruction, investigator review and PDF reporting.
+> **"FROM FINDING WHAT WENT MISSING TO INVESTIGATING WHAT HAPPENED AND IDENTIFYING POTENTIAL THREATS IN REAL TIME."**
 
-AI outputs are investigative leads. Track IDs are anonymous, colour is approximate, and no
-relationship in the application asserts identity. Every finding stays *Pending* until an
-investigator approves it, and the AI output itself is never edited.
+A comprehensive, unified visual intelligence platform integrating three major operational domains:
 
-## Run
+1. **INVESTIGATE** — Professional Crime Scene Investigation & Digital Forensics 2.0
+2. **FIND** — Smart Home & Shop Object Finder (HOME & SHOP Environments)
+3. **PROTECT** — Real-Time CCTV Intelligence & Emergency Alert System
+
+---
+
+## 🚀 Quickstart
+
+Run the unified TRACE-AI platform:
 
 ```powershell
 cd C:\CrimeInvestigationAI
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt        # only needed on a new machine
 streamlit run app.py
 ```
 
-Tests (standard library only, no extra packages):
+Run the complete automated test suite (**63/63 tests passing**):
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t .
 ```
+
+---
+
+## 🏛️ Unified Platform Workspaces
+
+### 1. Platform Landing Hub (`ui/pages/landing.py`)
+- Initial system welcome portal with dark forensic-inspired theme.
+- Direct entry cards for **INVESTIGATE**, **FIND**, and **PROTECT**.
+- **Future Intelligence Preview Shelf**: *Pharmacy Intelligence*, *Medical Store Intelligence*, and *Retail Intelligence* (clearly showcased as Coming Soon previews).
+
+### 2. INVESTIGATE Workspace
+- CCTV evidence upload with cryptographic SHA-256 fingerprinting.
+- YOLOv8 + ByteTrack object tracking and multi-camera association.
+- Single-Video Isolated Evidence Graph (preventing cross-video contamination).
+- Digital Forensics 2.0 Suite:
+  - Media Authenticity & Tampering Radar (PTS/DTS continuity, compression shifts, difference heatmaps).
+  - Advanced Acoustic Forensics (Mel-Spectrogram, transient impulse detection).
+  - Camera Blind-Spot & Evidence Gap Analyzer.
+  - Investigative Hypothesis Lab ($H_1$ vs $H_2$ stance evaluation).
+  - Forensic Media Enhancement Studio (non-destructive CLAHE/Retinex, unsharp deblurring).
+  - Document & Digital Artifact Forensics (EXIF extraction, regex entity parsing).
+- Human-in-the-Loop review and court-grade PDF reporting.
+
+### 3. FIND Workspace (`ui/pages/find_workspace.py`)
+- Environment selector: **HOME** vs **SHOP**.
+- Natural language object search (e.g. "Where were my bike keys last seen?", "Find the barcode scanner").
+- Chronological Appearance Timeline with high-visibility **LAST VISIBLE APPEARANCE** callout banner.
+- Dedicated, isolated FIND object graph.
+- Search session history and logging.
+
+### 4. PROTECT Workspace (`ui/pages/protect_workspace.py`)
+- Live RTSP stream ingestion with masked credentials and offline simulation testing mode.
+- Real-time visual intelligence: restricted-zone intrusion polygon test, late-night schedule rules.
+- Real-time acoustic intelligence: impulse/shock transient detection.
+- Multimodal correlation: visual intrusion + acoustic shock co-occurrence.
+- Alert Centre with review workflow (`NEW`, `ACKNOWLEDGED`, `FALSE_POSITIVE`, `RESOLVED`).
+- Automatic evidence snapshot capture and **1-click import into INVESTIGATE case evidence**.
+- Dedicated PROTECT incident network graph.
 
 ## Workflow
 
@@ -62,6 +103,7 @@ ui/
   state.py                  session state and cached evidence graph
   pages/                    one module per navigation page
   views/                    reusable page sections
+evaluation/                 metrics, benchmarks, ground truth, scenario protocol
 tests/                      unittest suite with isolated temporary databases
 tools/diagnostics/          standalone hardware and upload checks
 ```
@@ -85,7 +127,7 @@ derived from.
 | SAME_TRACK, APPEARED_AT | ByteTrack assigned the same ID within one source |
 | ASSOCIATED_WITH_EVENT | observation or track belongs to a reconstructed event |
 | TEMPORALLY_OVERLAPS, APPEARED_BEFORE | event intervals overlap, or one is the nearest successor (≤300 s), **on a comparable clock** |
-| CROSSED_CAMERA | same class, different cameras, hand-off ≤120 s on anchored clocks; confidence combines timing with colour-histogram similarity of the crops |
+| CROSSED_CAMERA, POSSIBLY_SAME_OBJECT | from the association service: OSNet re-ID similarity between tracks of the same class on different cameras, checked against the camera-pair transit window; directed CROSSED_CAMERA only when the hand-off timing is comparable and feasible |
 | HEARD_DURING, SUPPORTS | speech overlaps visual evidence (±5 s, comparable clock); SUPPORTS also requires the speech to name that object class |
 | POSSIBLY_SAME_OBJECT | stored cross-camera or photo proposals, and investigator links |
 | CONTRADICTS | location simultaneity, class mismatch, conflicting decisions, impossible transit order, event vs member review conflicts |
@@ -93,6 +135,33 @@ derived from.
 **Analysis:** k-hop traversal, strongest evidence path (Dijkstra on 1/confidence), Louvain
 communities, betweenness/degree centrality (cameras and files excluded), wall-clock and
 relative time windows, and chronological ordering.
+
+## Evaluation
+
+All results are measured by scripts in `evaluation/`, saved with dataset, hardware and code version under
+`outputs/evaluation/`, and shown on the **Evaluation & performance** page. Nothing is estimated.
+
+```powershell
+.\.venv\Scripts\python.exe -m evaluation.download osnet market   # re-ID weights + Market-1501 (checksum-verified)
+.\.venv\Scripts\python.exe -m evaluation.bench_detection         # YOLOv8n on COCO128 (auto-download)
+.\.venv\Scripts\python.exe -m evaluation.bench_performance       # speed / memory on the case's videos
+.\.venv\Scripts\python.exe -m evaluation.bench_reid              # cross-camera appearance matching
+.\.venv\Scripts\python.exe -m evaluation.scenario                # end-to-end, needs your ground-truth labels
+```
+
+Measured on 18 Nov 2026 (RTX 3050 Laptop, 4 GB):
+
+| Benchmark | Result |
+|---|---|
+| Detection, COCO128 (128 images, 929 labelled objects) | precision 0.639, recall 0.537, mAP@0.5 0.608, mAP@0.5:0.95 0.444; 8.9 ms/image |
+| Processing, 4 case videos (3,008 frames) | 69 frames/s overall, 1.9–2.7× real time, 1.4 GB process RAM |
+| Re-ID, Market-1501 (3,362 queries / 19,714 gallery, 6 cameras) | OSNet rank-1 57.5 %, mAP 30.9 % vs colour histogram rank-1 7.5 %, mAP 2.6 %; ImageNet ResNet-50 rank-1 10.6 % |
+| Re-ID decision threshold 0.70 | precision 0.92, recall 0.56, false-match rate 1.2 % on 49,584 same / 200,000 different cross-camera pairs |
+| End-to-end on case footage | **not measured yet**: requires labels, see `evaluation/SCENARIO_PROTOCOL.md` |
+
+`evaluation/SCENARIO_PROTOCOL.md` describes how to record and label a small multi-camera scenario
+(red backpack, speech, photos) so that tracking, association, graph and reconstruction metrics are measured
+against your own ground truth and compared with the time+class and colour-histogram baselines.
 
 ## Database and migration
 
@@ -102,6 +171,8 @@ Existing case databases upgrade automatically on first start. The migrations are
   `evidence_sources`, and imports camera time anchors from `outputs/cross_camera_links.db`
   (the old table is left in place).
 * v3 adds indexes for relationships and review status.
+* v4 adds track embeddings, cross-camera associations, camera transit windows and ground-truth label tables.
+* v5 merges duplicate detections left by earlier re-runs (a timestamped backup is written to `database/backups/` first).
 
 Back up `database/` and `outputs/*.db` before upgrading if the case matters.
 
@@ -118,5 +189,7 @@ cached, and the evidence graph is rebuilt only when the data fingerprint changes
   reduce that effect.
 * Question answering uses a curated vocabulary (object aliases, colours, cameras, times),
   not a neural language model.
-* Cross-camera association uses class, timing and colour histograms only, with no re-identification model.
+* Cross-camera matching uses an OSNet re-ID model trained on people (MSMT17). Its accuracy is measured on
+  Market-1501, not on your cameras; it is not validated for bags or vehicles, which are always sent to review.
+* End-to-end accuracy on your own footage is only measured once you label it (see the protocol below).
 * Photographs carry no verified capture time and are therefore not placed on the timeline.

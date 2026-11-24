@@ -21,14 +21,23 @@ AUDIO_EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
 _model_cache: Dict[str, WhisperModel] = {}
 
 
-def load_whisper_engine(model_size: str = "base", device: str = "cpu") -> WhisperModel:
+def load_whisper_engine(model_size: str = "tiny", device: str = "cpu") -> WhisperModel:
     """Load Faster-Whisper model cached in memory."""
     cache_key = f"{model_size}_{device}"
     if cache_key in _model_cache:
         return _model_cache[cache_key]
 
     compute_type = "float16" if device == "cuda" else "int8"
-    model = WhisperModel(model_size, device=device, compute_type=compute_type)
+    local_dir = ROOT / "models" / f"whisper_{model_size}"
+    if not local_dir.is_dir():
+        local_dir = ROOT / "models" / "whisper_tiny"
+    dl_root = str(local_dir) if local_dir.is_dir() else None
+
+    # Check local snapshot folder inside download root if available
+    target_model = model_size
+    if dl_root:
+        target_model = "tiny"
+    model = WhisperModel(target_model, device=device, compute_type=compute_type, download_root=dl_root)
     _model_cache[cache_key] = model
     return model
 

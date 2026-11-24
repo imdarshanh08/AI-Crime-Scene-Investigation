@@ -8,15 +8,18 @@ Generates:
 """
 
 import hashlib
+import os
 import re
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 import torch
-from ultralytics import YOLO
 
 from core.config import ROOT  # noqa: E402
+os.environ.setdefault("YOLO_CONFIG_DIR", str(ROOT / ".ultralytics"))
+from ultralytics import YOLO
 OUTPUT_DIR = ROOT / "outputs"
 EVIDENCE_FRAMES_DIR = OUTPUT_DIR / "evidence_frames"
 ANNOTATED_VIDEOS_DIR = OUTPUT_DIR / "annotated_videos"

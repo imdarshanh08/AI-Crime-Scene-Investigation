@@ -201,21 +201,51 @@ def parse_question(question: str, eg: EvidenceGraph) -> QueryPlan:
 # Retrieval
 # ---------------------------------------------------------------------------
 QUERYABLE = set(S.ENTITY_TYPES) | {S.OBSERVATION, S.TRANSCRIPT, S.EVENT}
+IDENTITY_CHAIN = {"CROSSED_CAMERA", "POSSIBLY_SAME_OBJECT"}
+IDENTITY_MAX_HOPS = 3
 
 
 def _matches(G: nx.MultiDiGraph, n: str, d: Dict[str, Any], plan: QueryPlan) -> bool:
     # Tracked observations are represented by their track node to keep timelines readable.
     if d["type"] == S.OBSERVATION and d.get("modality") == "CCTV" and d.get("track_id", "") not in ("", "Untracked"):
         return False
+
+    # Transcripts (Speech): match via transcript text / original text against requested classes, aliases or keywords
+    if d["type"] == S.TRANSCRIPT:
+        text = f"{d.get('text', '')} {d.get('original_text', '')} {d.get('label', '')}".lower()
+        if plan.modalities and "Audio" not in plan.modalities:
+            return False
+        class_match = True
+        if plan.classes:
+            class_match = False
+            for cls in plan.classes:
+                aliases = [cls] + OBJECT_ALIASES.get(cls, [])
+                if any(re.search(rf"\b{re.escape(a)}s?\b", text) for a in aliases):
+                    class_match = True
+                    break
+        keyword_match = True
+        if plan.keywords:
+            keyword_match = any(k in text for k in plan.keywords)
+        colour_match = True
+        if plan.colours:
+            colour_match = any(c in text for c in plan.colours)
+        return class_match and keyword_match and colour_match
+
+    # Visual entities (Tracks, Observations, Events)
     if plan.classes and d.get("object_class", "").lower() not in plan.classes:
         return False
+
     if plan.colours:
         colour = d.get("dominant_colour")
         if colour is None and d["type"] == S.EVENT:
             colour = next((G.nodes[u].get("dominant_colour") for u, _, e in G.in_edges(n, data=True)
                            if e["relation"] == "ASSOCIATED_WITH_EVENT" and u.startswith("trk:")), None)
-        if colour not in plan.colours:
+        # Check text description / notes for colour mention as well (e.g. photo evidence notes)
+        desc = f"{d.get('description', '')} {d.get('review_notes', '')} {d.get('label', '')}".lower()
+        text_mentions_colour = any(c in desc for c in plan.colours)
+        if colour not in plan.colours and not text_mentions_colour:
             return False
+
     if plan.cameras and d.get("camera_id") not in plan.cameras:
         return False
     if plan.locations:
@@ -342,6 +372,24 @@ def answer_question(question: str, eg: EvidenceGraph, max_rows: int = 200) -> Qu
                     continue
                 related.add(other)
                 via.setdefault(other, f"{e['relation']} from {G.nodes[seed].get('label', seed)}")
+
+    if plan.wants_related or plan.node_ids:
+        # Multi-hop: follow cross-camera identity links transitively (A->B->C), so an object seen on
+        # three cameras is retrieved from a question that only matched it on one. Rejected links are
+        # never in the graph, so they cannot extend a chain.
+        frontier = {n for n in matched | related if G.nodes[n]["type"] in S.ENTITY_TYPES}
+        for hop in range(2, 2 + IDENTITY_MAX_HOPS):
+            nxt = set()
+            for n in frontier:
+                for _, m, e in list(G.out_edges(n, data=True)) + [(m, n, e) for m, _, e in G.in_edges(n, data=True)]:
+                    other = m if m != n else _
+                    if e["relation"] in IDENTITY_CHAIN and other not in matched and other not in related:
+                        related.add(other)
+                        nxt.add(other)
+                        via[other] = f"{e['relation']} chain ({hop} hops) from {G.nodes[n].get('label', n)}"
+            if not nxt:
+                break
+            frontier = nxt
 
     rows = [_row(G, n, "Direct match") for n in matched] + [_row(G, n, via[n]) for n in related]
     rows.sort(key=lambda r: r["_sort"])

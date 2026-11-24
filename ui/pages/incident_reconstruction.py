@@ -8,6 +8,7 @@ from services.reconstruction.query_engine import answer_question, entity_sequenc
 from storage import db_manager
 from ui.components import page_header
 from ui.state import get_evidence_graph
+from ui.views.association_view import render_association_review
 from ui.views.cross_camera_view import render_cross_camera_linking
 from ui.views.cross_modal_view import render_cross_modal_correlation
 from ui.views.sighting_comparison_view import render_sighting_comparison
@@ -98,9 +99,32 @@ def _sequence_tab(eg):
         st.info("No tracked entities or events yet. Run CCTV analysis and reconstruct events first.")
         return
     pick = st.selectbox("Entity or event", sorted(choices), key="ir_seq_pick")
-    rows = entity_sequence(eg, choices[pick])
+    node = choices[pick]
+    rows = entity_sequence(eg, node)
     st.caption("Everything directly evidenced about this item, in time order.")
     _timeline_table(rows)
+
+    if node.startswith("trk:"):
+        from services.correlation import track_association as TA
+        from ui.views.association_view import _crop
+
+        _, src, trk = node.split(":", 2)
+        st.markdown("**Similar-looking tracks on other cameras** (visual search with the OSNet embedding)")
+        sims = TA.similar_tracks(src, trk)
+        if sims.empty:
+            st.caption("No embedding for this track yet. Run 'Find associations' on the Cross-camera links tab.")
+            return
+        obs = db_manager.get_all_observations_df(modality="CCTV")
+        cols = st.columns(min(4, len(sims)))
+        for col, r in zip(cols, sims.head(4).to_dict("records")):
+            with col:
+                img = _crop(r["source_id"], r["track_id"], obs)
+                if img is not None:
+                    st.image(img, width="stretch")
+                st.caption(f"{r['camera_id']} · {S.short_track(r['track_id'])} · similarity {r['similarity']:.2f} "
+                           f"({r['band']})")
+        st.caption("Similarity is evidence to review, not identification: >= 0.70 measured 92% precision on "
+                   "Market-1501 people; other object classes are not validated.")
 
 
 def render():
@@ -117,8 +141,9 @@ def render():
     with t_seq:
         _sequence_tab(eg)
     with t_cam:
-        render_cross_camera_linking()
-        st.caption("Cross-camera associations are candidate links. They do not prove physical identity.")
+        render_association_review()
+        with st.expander("Event-level proposals (earlier method: category + time window only)"):
+            render_cross_camera_linking()
     with t_modal:
         render_cross_modal_correlation(db_manager.get_all_observations_df())
     with t_cmp:

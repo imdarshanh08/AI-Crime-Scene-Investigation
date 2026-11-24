@@ -29,7 +29,6 @@ import networkx as nx
 import pandas as pd
 
 from core.config import (
-    CROSS_CAMERA_MAX_GAP_S,
     HEARD_DURING_WINDOW_S,
     SIMULTANEITY_CONTRADICTION_S,
     TEMPORAL_OVERLAP_SLACK_S,
@@ -81,22 +80,28 @@ class CaseData:
     cross_camera_links: pd.DataFrame = field(default_factory=pd.DataFrame)
     cross_modal: pd.DataFrame = field(default_factory=pd.DataFrame)
     investigator_links: pd.DataFrame = field(default_factory=pd.DataFrame)
+    track_associations: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     def fingerprint(self) -> str:
         h = hashlib.sha1()
         h.update(repr(sorted((s["source_id"], s.get("camera_id"), s.get("location"), s.get("recorded_start"))
                              for s in self.sources)).encode())
         for df in (self.observations, self.events, self.event_members, self.cross_camera_links,
-                   self.cross_modal, self.investigator_links):
+                   self.cross_modal, self.investigator_links, self.track_associations):
             if df is not None and not df.empty:
                 h.update(str(int(pd.util.hash_pandas_object(df.astype(str), index=False).sum())).encode())
             h.update(b"|")
         return h.hexdigest()[:16]
 
 
-def load_case_data() -> CaseData:
-    """Read everything the graph needs from the case databases."""
+def load_case_data(source_id: Optional[str] = None) -> CaseData:
+    """Read everything the graph needs from the case databases.
+
+    If source_id is specified, strictly isolate data to that single selected video:
+    ONE SELECTED VIDEO = ONE INDEPENDENT EVIDENCE GRAPH.
+    """
     from services.correlation import cross_camera_linking, cross_modal_correlation
+    from services.correlation.track_association import get_associations as _associations
     from services.events import event_reconstruction
     from storage import db_manager
 
@@ -109,14 +114,28 @@ def load_case_data() -> CaseData:
             return pd.DataFrame()
 
     cross_modal_correlation.initialise_correlation_database()
+    sources = db_manager.get_all_sources()
+    observations = db_manager.get_all_observations_df()
+    cross_camera_links = _safe(cross_camera_linking.get_links)
+    track_associations = _safe(_associations)
+
+    if source_id:
+        sources = [s for s in sources if s.get("source_id") == source_id]
+        if not observations.empty and "Source ID" in observations.columns:
+            observations = observations[observations["Source ID"] == source_id].copy()
+        # In isolated single-video graph mode, cross-camera links between unrelated videos are suppressed
+        cross_camera_links = pd.DataFrame()
+        track_associations = pd.DataFrame()
+
     return CaseData(
-        sources=db_manager.get_all_sources(),
-        observations=db_manager.get_all_observations_df(),
+        sources=sources,
+        observations=observations,
         events=_safe(event_reconstruction.get_reconstructed_events, active_only=True),
         event_members=_safe(event_reconstruction.get_all_event_memberships, active_only=True),
-        cross_camera_links=_safe(cross_camera_linking.get_links),
+        cross_camera_links=cross_camera_links,
         cross_modal=_safe(cross_modal_correlation.get_cross_modal_relationships),
         investigator_links=_safe(db_manager.get_graph_relationships),
+        track_associations=track_associations,
     )
 
 
@@ -368,43 +387,36 @@ class _Builder:
 
     # -- R6: cross-camera association between tracks -------------------------
     def add_cross_camera(self) -> None:
-        tracks = [n for n, d in self.G.nodes(data=True)
-                  if d["type"] in S.ENTITY_TYPES and n.startswith("trk:") and d.get("t_start") is not None]
-        for a in tracks:
-            da = self.G.nodes[a]
-            best_per_camera: Dict[str, Tuple[float, str, str]] = {}
-            for b in tracks:
-                db = self.G.nodes[b]
-                if a == b or da["camera_id"] == db["camera_id"] or da["object_class"] != db["object_class"]:
-                    continue
-                cmp = self.tb.compare_intervals(da["source_id"], da["t_start"], da["t_end"],
-                                                db["source_id"], db["t_start"], db["t_end"])
-                if cmp is None:
-                    continue
-                order, secs, basis = cmp
-                if order == "a_before_b" and secs <= CROSS_CAMERA_MAX_GAP_S:
-                    prev = best_per_camera.get(db["camera_id"])
-                    if prev is None or secs < prev[0]:
-                        best_per_camera[db["camera_id"]] = (secs, b, basis)
-            for secs, b, basis in best_per_camera.values():
-                db = self.G.nodes[b]
-                timing_score = 1.0 - secs / CROSS_CAMERA_MAX_GAP_S
-                crop_a = appearance.load_crop(da.get("evidence_path"), da.get("bbox"))
-                crop_b = appearance.load_crop(db.get("evidence_path"), db.get("bbox"))
-                if crop_a is not None and crop_b is not None:
-                    sim = appearance.histogram_similarity(crop_a, crop_b)
-                    conf = 0.15 + 0.35 * timing_score + 0.35 * sim
-                    visual = f"colour-histogram similarity {sim:.2f}"
-                else:
-                    sim = None
-                    conf = 0.15 + 0.3 * timing_score
-                    visual = "no usable crops, appearance not compared"
-                self.edge(a, b, "CROSSED_CAMERA", confidence=min(conf, 0.85), origin=S.ORIGIN_RULE, basis=basis,
-                          gap_seconds=round(secs, 2), appearance_similarity=sim,
-                          provenance=[da.get("best_observation", ""), db.get("best_observation", "")],
-                          reasoning=f"Same class '{da['object_class']}' left {da['camera_id']} and appeared on "
-                                    f"{db['camera_id']} {secs:.1f}s later ({basis}); {visual}. Candidate hand-off "
-                                    "only: class, timing and colour cannot establish identity.")
+        """Cross-camera links come from the association service (OSNet appearance + transit
+        constraints), stored with their review status. Rejected proposals are excluded.
+
+        CROSSED_CAMERA (directed, earlier -> later) when the hand-off timing is comparable and
+        inside the camera-pair transit window; otherwise POSSIBLY_SAME_OBJECT.
+        """
+        df = self.data.track_associations
+        if df is None or df.empty:
+            return
+        for r in df.to_dict("records"):
+            status = _txt(r.get("review_status"), "Pending")
+            if status == "Rejected":
+                continue
+            a = f"trk:{r['source_a']}:{r['track_a']}"
+            b = f"trk:{r['source_b']}:{r['track_b']}"
+            order = _txt(r.get("time_order"), "unknown")
+            transit_ok = r.get("transit_ok")
+            transit_ok = None if transit_ok is None or pd.isna(transit_ok) else bool(transit_ok)
+            if order in ("a_before_b", "b_before_a") and transit_ok:
+                rel = "CROSSED_CAMERA"
+                if order == "b_before_a":
+                    a, b = b, a
+            else:
+                rel = "POSSIBLY_SAME_OBJECT"
+            self.edge(a, b, rel, confidence=_num(r.get("appearance_similarity")) or 0.0, origin=S.ORIGIN_AI,
+                      status=status, basis=_txt(r.get("time_basis")), key_suffix=_txt(r.get("association_id")),
+                      provenance=[_txt(r.get("association_id"))], band=_txt(r.get("band")),
+                      appearance_similarity=_num(r.get("appearance_similarity")),
+                      gap_seconds=_num(r.get("time_gap_seconds")), transit_ok=transit_ok,
+                      reasoning=f"[{_txt(r.get('band'))}] {_txt(r.get('reasoning'))}")
 
     # -- R7/R8: audio <-> visual ---------------------------------------------
     def add_audio_visual(self) -> None:
@@ -524,6 +536,11 @@ class _Builder:
                 self._contradict(u, v, "decision-conflict",
                                  "This pair is recorded both as a possible same object and as distinct entities.",
                                  prov, "high")
+            # C6: an investigator approved "same object" although the timing violates the transit window.
+            if d.get("status") == "Approved" and d.get("transit_ok") is False:
+                self._contradict(u, v, "transit-infeasible",
+                                 "Approved as the same object, but the hand-off time is outside the configured "
+                                 "transit window between these cameras.", prov, "high")
             # C5: claimed transit A->B, but B happened first.
             if d["relation"] == "CROSSED_CAMERA" and d.get("origin") == S.ORIGIN_INVESTIGATOR \
                     and a["t_start"] is not None and b["t_start"] is not None:
