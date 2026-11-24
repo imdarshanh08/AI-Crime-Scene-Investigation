@@ -210,6 +210,15 @@ Glass-breaking sounds on ESC-50 (`python -m evaluation.bench_audio_events`, 40 p
 average precision 0.971; at the app threshold 0.30, precision 1.00 (no false alarms) and recall 0.775.
 Gunshot-like detection is not measured (no labelled data available).
 
+Long recordings (`python -m evaluation.bench_long_video`): a 5-minute 720p video (8,991 frames) is examined in
+127 s (71 frames/s, about 2.4x real time) with 945 MB peak process memory; per-frame state is ~1 KB, so memory
+does not grow meaningfully with length.
+
+**Frame examiner** (Test 10, in every forensic report): extract the full-resolution frame at any time or at a
+finding, then adjust brightness/contrast, local contrast, denoise, sharpen and enlarge a region (Lanczos), shown
+next to the unmodified original. Saved copies are PNG files with the source and copy SHA-256 and the exact
+operations, logged to the audit trail; the evidence video is only read.
+
 ## Database and migration
 
 Existing case databases upgrade automatically on first start. The migrations are additive:
