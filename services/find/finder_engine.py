@@ -95,7 +95,7 @@ def save_uploaded_find_video(uploaded_file, environment: str, camera_id: Optiona
     except Exception:
         pass
 
-    return save_find_footage(
+    record = save_find_footage(
         environment=environment.upper(),
         filename=uploaded_file.name,
         file_path=str(dest_path),
@@ -103,6 +103,15 @@ def save_uploaded_find_video(uploaded_file, environment: str, camera_id: Optiona
         duration_sec=duration_sec,
         camera_id=camera_id,
     )
+    # Every uploaded video is hashed and queued for the Digital Forensics examination.
+    try:
+        from services.forensics import examination as FX
+
+        record["exam_id"] = FX.submit_file(dest_path, "FIND", record.get("footage_id", ""))
+    except Exception as exc:
+        logger.error("could not queue forensic examination for %s: %s", dest_path, exc)
+        record["exam_id"] = None
+    return record
 
 
 def save_uploaded_reference_image(uploaded_file, environment: str) -> str:

@@ -51,7 +51,7 @@ navigation = st.navigation({
         page("ui/pages/evidence_upload.py", "Evidence upload", ":material/upload_file:"),
     ],
     "INVESTIGATE — Forensics 2.0": [
-        page("ui/pages/media_authenticity.py", "Media authenticity & tampering", ":material/verified_user:"),
+        page("ui/pages/forensic_integrity.py", "Forensic integrity check", ":material/verified_user:"),
         page("ui/pages/acoustic_forensics.py", "Advanced acoustic forensics", ":material/hearing:"),
         page("ui/pages/coverage_analysis.py", "Camera blind-spots & gaps", ":material/visibility_off:"),
         page("ui/pages/hypothesis_lab.py", "Investigative hypothesis lab", ":material/science:"),

@@ -65,7 +65,20 @@ def market() -> None:
     print("Market-1501 extracted and verified:", counts)
 
 
+def panns_weights() -> None:
+    from services.forensics import panns as P
+
+    if not P.WEIGHTS.is_file():
+        _fetch(P.WEIGHTS_URL, P.WEIGHTS)
+    if _sha256(P.WEIGHTS) != P.WEIGHTS_SHA256:
+        P.WEIGHTS.unlink()
+        raise SystemExit("PANNs checksum mismatch; file removed.")
+    if not P.LABELS.is_file():
+        _fetch(P.LABELS_URL, P.LABELS)
+    print("PANNs CNN14 weights verified:", P.WEIGHTS)
+
+
 if __name__ == "__main__":
-    targets = sys.argv[1:] or ["osnet", "market"]
+    targets = sys.argv[1:] or ["osnet", "market", "panns"]
     for t in targets:
-        {"osnet": osnet, "market": market}[t]()
+        {"osnet": osnet, "market": market, "panns": panns_weights}[t]()

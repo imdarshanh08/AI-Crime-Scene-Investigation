@@ -75,14 +75,15 @@ def analyze_container_packets(video_path: str) -> Tuple[List[AnomalyRecord], Dic
         metadata["pix_fmt"] = getattr(stream, "pix_fmt", "unknown")
         metadata["format_name"] = container.format.name
 
+        # Packets arrive in decode order; with B-frames presentation timestamps are not
+        # monotonic in that order. Compare them in presentation (sorted) order instead,
+        # otherwise every reordered B-frame looks like a "timestamp reversal".
+        presentation = sorted(float(pk.pts * time_base) for pk in container.demux(stream) if pk.pts is not None)
         last_pts = None
         packet_idx = 0
         discontinuity_count = 0
 
-        for packet in container.demux(stream):
-            if packet.pts is None:
-                continue
-            curr_time = float(packet.pts * time_base)
+        for curr_time in presentation:
             if last_pts is not None:
                 delta = curr_time - last_pts
                 # If timestamp jumps backwards or gaps more than 3x expected interval
@@ -305,10 +306,38 @@ def run_authenticity_audit(
     source_id: str,
     investigation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Execute complete forensic authenticity analysis on a video file.
+    """Compatibility wrapper: runs the shared Digital Forensics Core (services.forensics.examination).
 
-    Saves results to SQLite and writes proof artifacts.
+    Kept so older callers keep working; the legacy heuristics below this wrapper are no
+    longer used for assessments.
     """
+    from services.forensics import examination as FX
+    from services.forensics.findings import ASSESSMENT_LABELS
+
+    path_obj = Path(video_path)
+    if not path_obj.exists():
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+    exam_id = FX.submit_file(path_obj, "INVESTIGATE", source_id)
+    FX.wait_for([exam_id], timeout=3600)
+    from storage import forensic_store
+
+    ex = forensic_store.get_examination(exam_id)
+    findings = forensic_store.get_findings(exam_id)
+    return {
+        "report_id": exam_id, "exam_id": exam_id, "source_id": source_id, "file_sha256": ex["sha256_at_intake"],
+        "status": ex["assessment"], "status_label": ASSESSMENT_LABELS.get(ex["assessment"], ex["assessment"]),
+        "summary": ex["assessment_reason"], "hash_status": ex["hash_status"],
+        "anomalies": findings[findings["strength"].isin(["moderate", "strong"])].to_dict("records") if not findings.empty else [],
+        "metadata": ex.get("summary", {}),
+    }
+
+
+def _legacy_run_authenticity_audit(
+    video_path: str,
+    source_id: str,
+    investigation_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Previous heuristic audit (superseded; kept for reference, not called by the application)."""
     path_obj = Path(video_path)
     if not path_obj.exists():
         raise FileNotFoundError(f"Video file not found: {video_path}")

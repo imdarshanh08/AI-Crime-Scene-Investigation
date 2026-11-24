@@ -163,6 +163,53 @@ Measured on 18 Nov 2026 (RTX 3050 Laptop, 4 GB):
 (red backpack, speech, photos) so that tracking, association, graph and reconstruction metrics are measured
 against your own ground truth and compared with the time+class and colour-histogram baselines.
 
+## Digital Forensics Core (shared by FIND, INVESTIGATE and PROTECT)
+
+Every video uploaded through **any** workspace (INVESTIGATE evidence upload, the *Forensic integrity check* page,
+FIND footage, PROTECT simulation footage) is hashed with SHA-256 **before analysis** and queued for a background
+examination. The interface stays responsive and shows per-video progress; results appear in the
+**FORENSIC INTEGRITY CHECK** table as soon as each video finishes.
+
+| Test | What is examined |
+|---|---|
+| 1 SHA-256 | hash at intake, re-hash after analysis and on demand; mismatch shown separately as *FILE INTEGRITY MISMATCH* |
+| 2 Metadata | container/stream info, encoder tag, reported creation time (self-reported, not recording time) |
+| 3 Frame continuity | decoded vs packet count, frozen segments **inside moving scenes** (static scenes are not flagged) |
+| 4 Duplicate frames | repeated sequences of moving frames: perceptual-hash candidates confirmed at pixel level |
+| 5 Timestamps | presentation gaps (in presentation order: B-frame reordering is normal), decode-order violations, duplicate PTS, VFR (info) |
+| 6 Compression | keyframe cadence, encoding-regime changes; re-encoding alone is not tampering |
+| 7 Tampering indicators | abrupt scene changes, splice points corroborated by other tests, inserted segments (scene resumes after a foreign segment) |
+| 8 Audio | digital-silence dropouts, level steps, audio timestamp gaps, spectrogram, PANNs CNN14 sound events (unverified) |
+| 9 A/V sync | stream start offset and duration mismatch (content sync not assessed) |
+| 10 Media | before / at / after frames for each finding; enhancement studio works on copies only |
+| 11 Coverage | missing time (timestamp gaps) and blank/obstructed view inside each recording |
+
+**Outcomes:** *No anomaly detected* (does not prove authenticity) · *Potential tampering detected* (≥1 strong or
+≥2 moderate indicators) · *High forensic concern* (strong indicators from ≥2 independent tests, a corroborated splice
+or an inserted segment) · *Inconclusive* (could not be examined). Every finding states its time range, the measured
+value and the threshold; no confidence scores are invented. Individual and combined batch PDF reports are generated
+from the stored results.
+
+### Validation (measured 24 Nov 2026)
+
+Controlled tampering of 5 real recordings (`python -m evaluation.tamper_lab`, 35 files):
+
+| Manipulation | Flagged | Notes |
+|---|---|---|
+| Untampered original / plain re-encode | **0 / 10** | false-alarm rate 0 % |
+| 2 s of other footage inserted | 5 / 5 | all *High forensic concern*, localised to the exact seconds |
+| 1.5 s deleted, timestamps kept | 5 / 5 | presentation gap localised |
+| 2 s frozen frame | 3 / 5 | misses are freezes in still scenes (indistinguishable from a static camera) |
+| 1.5 s copied from earlier | 2 / 5 | misses are copies of near-static material |
+| 1.5 s deleted and re-encoded (continuous timestamps) | 0 / 5 | **known blind spot**: natural motion spikes in clean video (up to 174x) exceed the jump a deletion leaves (7-11x), so no safe threshold exists |
+
+Overall detection 60 %, localisation within 1 s 72 %, false alarms 0 %. The previous heuristic engine reported
+599 "anomalies" on an ordinary phone video because it compared timestamps in decode order.
+
+Glass-breaking sounds on ESC-50 (`python -m evaluation.bench_audio_events`, 40 positives / 245 other sounds):
+average precision 0.971; at the app threshold 0.30, precision 1.00 (no false alarms) and recall 0.775.
+Gunshot-like detection is not measured (no labelled data available).
+
 ## Database and migration
 
 Existing case databases upgrade automatically on first start. The migrations are additive:
@@ -173,6 +220,8 @@ Existing case databases upgrade automatically on first start. The migrations are
 * v3 adds indexes for relationships and review status.
 * v4 adds track embeddings, cross-camera associations, camera transit windows and ground-truth label tables.
 * v5 merges duplicate detections left by earlier re-runs (a timestamped backup is written to `database/backups/` first).
+* v6–v13 add the TRACE-AI 2.0 forensics pages and the FIND / PROTECT workspaces.
+* v14 adds the Digital Forensics Core tables (examinations, per-test results, timestamped findings).
 
 Back up `database/` and `outputs/*.db` before upgrading if the case matters.
 

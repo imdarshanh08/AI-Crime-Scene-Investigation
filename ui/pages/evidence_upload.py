@@ -11,6 +11,7 @@ from services.media.intake import register_upload
 from storage import db_manager
 from ui.components import page_header
 from ui.state import sync_session_from_database, unprocessed_uploads
+from ui.views.forensic_check_view import render_integrity_panel
 
 
 def _intake(files, modality: str, state_key: str) -> None:
@@ -18,16 +19,26 @@ def _intake(files, modality: str, state_key: str) -> None:
     if not pending:
         return
     registered = 0
+    exam_ids = []
+    batch = None
+    if modality == "CCTV":
+        from services.forensics.examination import new_batch_id
+
+        batch = new_batch_id()
     with st.spinner(f"Hashing and registering {len(pending)} file(s)..."):
         for f in pending:
             seen.add(getattr(f, "file_id", f.name))
-            result = register_upload(f, modality)
+            result = register_upload(f, modality, batch_id=batch)
+            if result.exam_id:
+                exam_ids.append(result.exam_id)
             if result.status == "registered":
                 registered += 1
             elif result.status == "duplicate":
                 st.info(result.message)
             else:
                 st.error(result.message)
+    if exam_ids:
+        st.session_state["upload_exam_ids"] = exam_ids
     if registered:
         sync_session_from_database()
         st.toast(f"Registered {registered} {modality.lower()} file(s).")
@@ -102,6 +113,9 @@ def render():
         files = st.file_uploader("CCTV recordings", type=VIDEO_TYPES, accept_multiple_files=True,
                                  key="cctv_file_uploader_widget")
         _intake(files, "CCTV", "_seen_cctv_uploads")
+        if st.session_state.get("upload_exam_ids"):
+            render_integrity_panel(st.session_state["upload_exam_ids"], key="evidence_upload",
+                                   title="Forensic integrity check of the uploaded videos")
         st.caption("Set each recording's verified start time and location in Settings so recordings can be compared "
                    "on one clock.")
         _cctv_registry()

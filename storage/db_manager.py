@@ -876,6 +876,79 @@ def _migration_13_threat_assessment_and_escalation_engine(conn: sqlite3.Connecti
     """)
 
 
+def _migration_14_forensic_core(conn: sqlite3.Connection) -> None:
+    """Shared Digital Forensics Core used by FIND, INVESTIGATE and PROTECT.
+
+    One examination per (file, run). Every test records its own status
+    (completed / failed / skipped / inconclusive) so nothing is silently skipped,
+    and every finding is tied to a time range in the video.
+    """
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS forensic_examinations (
+            exam_id TEXT PRIMARY KEY,
+            batch_id TEXT,
+            context TEXT NOT NULL,            -- FIND | INVESTIGATE | PROTECT
+            context_ref TEXT DEFAULT '',      -- source_id / footage_id / sim_footage_id
+            is_simulation INTEGER NOT NULL DEFAULT 0,
+            file_name TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            file_size_bytes INTEGER,
+            sha256_at_intake TEXT NOT NULL,
+            sha256_verified TEXT DEFAULT '',
+            hash_status TEXT DEFAULT '',      -- MATCH | MISMATCH | FILE_MISSING
+            status TEXT NOT NULL,             -- QUEUED | RUNNING | COMPLETED | FAILED
+            stage TEXT DEFAULT '',
+            progress REAL DEFAULT 0,
+            assessment TEXT DEFAULT '',       -- NO_ANOMALY | POTENTIAL_TAMPERING | HIGH_CONCERN | INCONCLUSIVE
+            assessment_reason TEXT DEFAULT '',
+            findings_count INTEGER DEFAULT 0,
+            engine_version TEXT NOT NULL,
+            summary_json TEXT DEFAULT '{}',
+            error TEXT DEFAULT '',
+            review_status TEXT NOT NULL DEFAULT 'Pending',
+            reviewer_notes TEXT DEFAULT '',
+            reviewed_at TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            started_at TEXT DEFAULT '',
+            finished_at TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_fexam_batch ON forensic_examinations(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_fexam_ref ON forensic_examinations(context, context_ref);
+        CREATE INDEX IF NOT EXISTS idx_fexam_sha ON forensic_examinations(sha256_at_intake);
+
+        CREATE TABLE IF NOT EXISTS forensic_test_results (
+            exam_id TEXT NOT NULL,
+            test_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL,             -- COMPLETED | FAILED | SKIPPED | INCONCLUSIVE
+            summary TEXT NOT NULL,
+            metrics_json TEXT DEFAULT '{}',
+            duration_s REAL DEFAULT 0,
+            PRIMARY KEY (exam_id, test_key),
+            FOREIGN KEY (exam_id) REFERENCES forensic_examinations(exam_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS forensic_findings (
+            finding_id TEXT PRIMARY KEY,
+            exam_id TEXT NOT NULL,
+            test_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            strength TEXT NOT NULL,           -- info | weak | moderate | strong
+            t_start REAL,
+            t_end REAL,
+            frame_start INTEGER,
+            frame_end INTEGER,
+            metric_name TEXT DEFAULT '',
+            metric_value REAL,
+            threshold REAL,
+            explanation TEXT NOT NULL,
+            image_path TEXT DEFAULT '',
+            FOREIGN KEY (exam_id) REFERENCES forensic_examinations(exam_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_ffind_exam ON forensic_findings(exam_id);
+    """)
+
+
 MIGRATIONS = [
     (2, "Source metadata: recorded_start, location, processing status; import camera anchors", _migration_2_source_metadata),
     (3, "Relationship and review-status indexes", _migration_3_relationship_indexes),
@@ -890,6 +963,7 @@ MIGRATIONS = [
     (11, "TRACE-AI Platform: Simulation camera and FK safety guarantee", _migration_11_protect_simulation_camera_and_fk_safety),
     (12, "TRACE-AI Platform: Synchronize alert notifications", _migration_12_backfill_protect_notifications),
     (13, "TRACE-AI PROTECT: Intelligent Threat Assessment, Acknowledgement & Escalation", _migration_13_threat_assessment_and_escalation_engine),
+    (14, "Digital Forensics Core: examinations, per-test results, timestamped findings", _migration_14_forensic_core),
 ]
 
 

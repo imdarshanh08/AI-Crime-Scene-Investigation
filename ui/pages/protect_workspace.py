@@ -281,8 +281,17 @@ def render() -> None:
                     if st.button("💾 Save to Simulation Storage", type="primary", key="btn_save_sim_vid"):
                         with st.spinner("Saving simulation footage..."):
                             rec = save_uploaded_sim_video(uploaded_sim_file)
-                            st.success(f"Simulation footage '{uploaded_sim_file.name}' saved!")
+                            if rec.get("exam_id"):
+                                st.session_state["protect_exam_ids"] = [rec["exam_id"]]
+                            st.success(f"Simulation footage '{uploaded_sim_file.name}' saved and queued for "
+                                       "forensic examination.")
                             st.rerun()
+
+            if st.session_state.get("protect_exam_ids"):
+                from ui.views.forensic_check_view import render_integrity_panel
+
+                render_integrity_panel(st.session_state["protect_exam_ids"], key="protect_sim",
+                                       title="Forensic integrity check (simulation footage)")
 
             # Select Simulation Footage (Strictly isolated: CCTV videos only, no investigation evidence)
             sim_footage_list = get_protect_sim_footage()
@@ -308,6 +317,10 @@ def render() -> None:
             else:
                 sim_feed_label = st.selectbox("Select Simulation CCTV Feed", list(video_options.keys()), key="select_sim_feed")
                 active_sim_video_path = video_options[sim_feed_label]
+                from ui.views.forensic_check_view import render_file_status
+
+                render_file_status(active_sim_video_path, "PROTECT", Path(active_sim_video_path).name, key="protect_sim_sel",
+                                   is_simulation=True)
 
                 # Initialize simulation state
                 if "protect_sim_frame" not in st.session_state:

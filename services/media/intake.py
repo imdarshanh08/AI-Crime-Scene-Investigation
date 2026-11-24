@@ -24,9 +24,23 @@ class IntakeResult:
     status: str                 # "registered" | "duplicate" | "invalid" | "error"
     message: str
     source: Optional[Dict[str, Any]] = None
+    exam_id: Optional[str] = None   # forensic examination queued for this video
 
 
-def register_upload(uploaded_file, modality: str) -> IntakeResult:
+def _queue_examination(source: Dict[str, Any], batch_id: Optional[str]) -> Optional[str]:
+    """Every registered CCTV video enters the Digital Forensics examination queue."""
+    try:
+        from services.forensics import examination as FX
+
+        return FX.submit_file(source["file_path"], "INVESTIGATE", source["source_id"], batch_id=batch_id,
+                              expected_sha256=source.get("sha256_hash"),
+                              recorded_start=source.get("recorded_start") or "")
+    except Exception as exc:  # examination failure must not lose the evidence registration
+        log.error("could not queue forensic examination for %s: %s", source.get("source_id"), exc)
+        return None
+
+
+def register_upload(uploaded_file, modality: str, batch_id: Optional[str] = None) -> IntakeResult:
     """Persist and register one Streamlit UploadedFile as evidence of the given modality."""
     name = getattr(uploaded_file, "name", "upload")
     try:
@@ -37,8 +51,14 @@ def register_upload(uploaded_file, modality: str) -> IntakeResult:
 
     existing = db_manager.get_source_by_id(info["id"])
     if existing:
+        exam_id = None
+        if modality == "CCTV":
+            from storage import forensic_store
+
+            prev = forensic_store.latest_for_hash(existing["sha256_hash"])
+            exam_id = prev["exam_id"] if prev else _queue_examination(existing, batch_id)
         return IntakeResult("duplicate", f"{name} is already registered as {existing['camera_id']} "
-                                         "(identical SHA-256).", existing)
+                                         "(identical SHA-256).", existing, exam_id)
 
     meta: Dict[str, Any] = {}
     if modality == "CCTV":
@@ -57,4 +77,6 @@ def register_upload(uploaded_file, modality: str) -> IntakeResult:
         details=f"File: {name}, ID: {device_id}, SHA-256: {info['sha256']}",
     )
     log.info("registered %s %s as %s", modality, name, device_id)
-    return IntakeResult("registered", f"{name} registered as {device_id}.", db_manager.get_source_by_id(info["id"]))
+    source = db_manager.get_source_by_id(info["id"])
+    exam_id = _queue_examination(source, batch_id) if modality == "CCTV" else None
+    return IntakeResult("registered", f"{name} registered as {device_id}.", source, exam_id)

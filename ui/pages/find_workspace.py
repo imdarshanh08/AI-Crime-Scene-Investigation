@@ -114,6 +114,40 @@ def render_environment_selector() -> None:
             st.rerun()
 
 
+def _render_footage_forensic_status(footage_id: str, video_path: str, env: str) -> None:
+    """Forensic status of the selected footage. Searching is never blocked; concerns are stated clearly."""
+    from services.forensics import examination as FX
+    from services.forensics.findings import ASSESSMENT_LABELS
+    from storage import forensic_store
+
+    exams = forensic_store.list_examinations(context="FIND", context_ref=footage_id)
+    if exams.empty:
+        st.caption("Forensic integrity: not yet examined (footage uploaded before automatic examination).")
+        if st.button("Examine this footage now", key=f"fx_find_now_{footage_id}"):
+            st.session_state[f"find_exam_ids_{env}"] = [FX.submit_file(video_path, "FIND", footage_id)]
+            st.rerun()
+        return
+    ex = exams.iloc[0]
+    if ex["status"] in ("QUEUED", "RUNNING"):
+        st.caption(f"Forensic integrity: examination in progress ({ex['stage']}).")
+        return
+    label = ASSESSMENT_LABELS.get(ex["assessment"], ex["assessment"])
+    if ex["hash_status"] == "MISMATCH":
+        st.error("FILE INTEGRITY MISMATCH - file differs from its previously hashed version. Search results come from "
+                 "a file that changed after intake.")
+    if ex["assessment"] in ("POTENTIAL_TAMPERING", "HIGH_CONCERN"):
+        st.warning(f"Forensic integrity: **{label}** ({int(ex['findings_count'] or 0)} indicator(s)). You can still "
+                   "search, but results from the flagged time ranges may be unreliable. Open the forensic report "
+                   "before relying on them.")
+    elif ex["assessment"] == "INCONCLUSIVE":
+        st.info(f"Forensic integrity: **{label}**. The file could not be fully examined.")
+    else:
+        st.success(f"Forensic integrity: **{label}** (does not prove authenticity).")
+    if st.button("Open forensic report", key=f"fx_find_open_{footage_id}"):
+        st.session_state[f"find_exam_ids_{env}"] = [ex["exam_id"]]
+        st.rerun()
+
+
 def render_find_dashboard(env: str) -> None:
     """Render the active FIND dashboard for HOME or SHOP."""
     default_camera_id = "CAM-HOME-01" if env == "HOME" else "CAM-SHOP-01"
@@ -163,12 +197,20 @@ def render_find_dashboard(env: str) -> None:
                     try:
                         record = save_uploaded_find_video(uploaded_video, environment=env, camera_id=cam_id_input)
                         st.session_state[f"active_footage_id_{env}"] = record["footage_id"]
+                        if record.get("exam_id"):
+                            st.session_state[f"find_exam_ids_{env}"] = [record["exam_id"]]
                         if f"select_footage_{env}" in st.session_state:
                             del st.session_state[f"select_footage_{env}"]
                         st.success(f"Video '{uploaded_video.name}' saved and registered with camera '{record.get('camera_id')}'!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Failed to save footage: {e}")
+
+    if st.session_state.get(f"find_exam_ids_{env}"):
+        from ui.views.forensic_check_view import render_integrity_panel
+
+        render_integrity_panel(st.session_state[f"find_exam_ids_{env}"], key=f"find_{env}",
+                               title="Forensic integrity check of the uploaded footage")
 
     # Available Footage in this environment
     env_footage = get_find_footage(env)
@@ -217,6 +259,8 @@ def render_find_dashboard(env: str) -> None:
         )
 
         col_del1, col_del2 = st.columns([4, 1])
+        with col_del1:
+            _render_footage_forensic_status(selected_footage_id, selected_video_path, env)
         with col_del2:
             if st.button("🗑️ Remove Footage", key=f"del_footage_{chosen_footage['footage_id']}"):
                 delete_find_footage(chosen_footage["footage_id"])

@@ -213,13 +213,22 @@ def save_uploaded_sim_video(uploaded_file, camera_id: str = "CAM-SIM-01") -> Dic
     except Exception:
         pass
 
-    return save_protect_sim_footage(
+    record = save_protect_sim_footage(
         filename=uploaded_file.name,
         file_path=str(dest_path),
         file_size_mb=size_mb,
         duration_sec=duration_sec,
         camera_id=camera_id,
     )
+    # Simulation footage is examined too, and the examination is marked as simulation.
+    try:
+        from services.forensics import examination as FX
+
+        record["exam_id"] = FX.submit_file(dest_path, "PROTECT", record.get("sim_footage_id", ""), is_simulation=True)
+    except Exception as exc:
+        logging.getLogger(__name__).error("could not queue forensic examination for %s: %s", dest_path, exc)
+        record["exam_id"] = None
+    return record
 
 
 def extract_simulation_frame(

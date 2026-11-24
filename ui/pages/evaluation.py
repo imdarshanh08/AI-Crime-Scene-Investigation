@@ -263,6 +263,64 @@ def _ground_truth():
         st.rerun()
 
 
+VARIANT_LABELS = {
+    "original": "Original (untampered)", "reencode": "Re-encoded only (untampered)",
+    "delete_reencoded": "1.5 s deleted, re-encoded", "delete_timestamp_gap": "1.5 s deleted, timestamps kept",
+    "insert_foreign": "2 s of other footage inserted", "duplicate_sequence": "1.5 s copied from earlier",
+    "freeze": "2 s frozen frame", "audio_dropout": "0.5 s audio muted",
+}
+
+
+def _forensics():
+    rec = latest("forensics")
+    if not rec:
+        _not_measured("forensic tampering detection", "Run the controlled-tampering validation in 'Run benchmarks'.")
+    else:
+        m = rec["metrics"]
+        c = st.columns(3)
+        c[0].metric("False-alarm rate", _pct(m["false_positive_rate"]),
+                    help="Untampered files (original + plain re-encode) assessed as potential tampering or worse.")
+        c[1].metric("Detection rate", _pct(m["detection_rate"]), help="Manipulated files flagged.")
+        c[2].metric("Localisation rate", _pct(m["localisation_rate"]),
+                    help="Manipulated files with a moderate/strong finding within 1 s of the true edit time.")
+        rows = []
+        for k, b in m["by_variant"].items():
+            rows.append({"Manipulation": VARIANT_LABELS.get(k, k), "Should be flagged": "no" if "negative" in b["kind"] else "yes",
+                         "Files": b["n"], "Flagged": b["flagged"], "Flag rate": b["rate"], "High concern": b["high"],
+                         "Localised": b["localised"]})
+        df = pd.DataFrame(rows)
+        st.markdown("**Result per manipulation type**")
+        bars = alt.Chart(df).mark_bar(color=SERIES_1, cornerRadiusEnd=4, size=18).encode(
+            x=alt.X("Flag rate:Q", axis=alt.Axis(format="%"), scale=alt.Scale(domain=[0, 1])),
+            y=alt.Y("Manipulation:N", sort=None, title=None),
+            tooltip=["Manipulation", "Files", "Flagged", alt.Tooltip("Flag rate:Q", format=".0%"), "Localised"])
+        text = bars.mark_text(align="left", dx=4, color=TEXT).encode(text=alt.Text("Flag rate:Q", format=".0%"))
+        st.altair_chart(_style((bars + text).properties(height=240)), width="stretch")
+        st.caption("For the two untampered rows a low flag rate is correct (false alarms); for the others a high rate "
+                   "is correct (detections).")
+        st.dataframe(df, hide_index=True, width="stretch",
+                     column_config={"Flag rate": st.column_config.NumberColumn(format="%.2f")})
+        with st.expander("Every file examined"):
+            st.dataframe(pd.DataFrame(m["rows"]), hide_index=True, width="stretch")
+        _provenance(rec)
+    st.divider()
+    rec = latest("audio_events")
+    if not rec:
+        _not_measured("sound-event detection", "Run the ESC-50 glass-breaking benchmark in 'Run benchmarks'.")
+        return
+    m = rec["metrics"]
+    a = m["at_app_threshold"]
+    st.markdown("**Glass-breaking detection (PANNs CNN14) on ESC-50**")
+    c = st.columns(4)
+    c[0].metric("Average precision", _pct(m["average_precision"]))
+    c[1].metric("Precision at app threshold", _pct(a["precision"]))
+    c[2].metric("Recall at app threshold", _pct(a["recall"]))
+    c[3].metric("False alarms", f"{a['fp']} of {m['negatives']}")
+    st.caption(f"{m['positives']} glass-breaking clips vs {m['negatives']} clips of other sounds (incl. knocks, claps, "
+               f"footsteps). Threshold {a['threshold']}. Gunshot-like detection is not measured (no labelled data).")
+    _provenance(rec)
+
+
 def _run():
     st.markdown("Every run is saved with its dataset, hardware and code version; earlier runs are kept for comparison.")
     market = (ROOT / "datasets" / "Market-1501-v15.09.15" / "query").exists()
@@ -273,6 +331,10 @@ def _run():
         ("Cross-camera appearance matching (Market-1501)", "evaluation.bench_reid", "about 4 min",
          market and osnet),
         ("End-to-end accuracy on labelled case footage", "evaluation.scenario", "seconds", bool(GT.get_track_labels())),
+        ("Forensic tampering detection (controlled manipulations of case videos)", "evaluation.tamper_lab",
+         "about 5 min", True),
+        ("Sound-event detection (ESC-50 glass breaking)", "evaluation.bench_audio_events", "about 1 min",
+         (ROOT / "models" / "Cnn14_mAP0.431.pth").is_file()),
     ]
     for title, module, dur, ready in rows:
         c1, c2 = st.columns([4, 1])
@@ -308,18 +370,21 @@ def render():
         "measured is shown as such.",
         eyebrow="Quality",
     )
-    tabs = st.tabs(["Your footage", "Cross-camera matching", "Detection", "Performance", "Ground truth", "Run benchmarks"])
+    tabs = st.tabs(["Digital forensics", "Your footage", "Cross-camera matching", "Detection", "Performance",
+                    "Ground truth", "Run benchmarks"])
     with tabs[0]:
-        _scenario()
+        _forensics()
     with tabs[1]:
-        _reid()
+        _scenario()
     with tabs[2]:
-        _detection()
+        _reid()
     with tabs[3]:
-        _performance()
+        _detection()
     with tabs[4]:
-        _ground_truth()
+        _performance()
     with tabs[5]:
+        _ground_truth()
+    with tabs[6]:
         _run()
 
 
