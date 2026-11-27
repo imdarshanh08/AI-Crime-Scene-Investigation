@@ -94,11 +94,15 @@ class CaseData:
         return h.hexdigest()[:16]
 
 
-def load_case_data(source_id: Optional[str] = None) -> CaseData:
+def load_case_data(
+    source_id: Optional[str] = None,
+    investigation_id: Optional[str] = None,
+) -> CaseData:
     """Read everything the graph needs from the case databases.
 
     If source_id is specified, strictly isolate data to that single selected video:
     ONE SELECTED VIDEO = ONE INDEPENDENT EVIDENCE GRAPH.
+    If investigation_id is specified, strictly isolate data to that case.
     """
     from services.correlation import cross_camera_linking, cross_modal_correlation
     from services.correlation.track_association import get_associations as _associations
@@ -114,8 +118,12 @@ def load_case_data(source_id: Optional[str] = None) -> CaseData:
             return pd.DataFrame()
 
     cross_modal_correlation.initialise_correlation_database()
-    sources = db_manager.get_all_sources()
-    observations = db_manager.get_all_observations_df()
+    if investigation_id and not source_id:
+        sources = db_manager.get_sources_for_case(investigation_id, exclude_test=True)
+        observations = db_manager.get_all_observations_df(investigation_id=investigation_id)
+    else:
+        sources = db_manager.get_all_sources()
+        observations = db_manager.get_all_observations_df()
     cross_camera_links = _safe(cross_camera_linking.get_links)
     track_associations = _safe(_associations)
 

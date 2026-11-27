@@ -90,9 +90,12 @@ def render():
     page_header("Evidence repository",
                 "Every AI observation with its source file, hash, timing, investigator decision and graph links.",
                 eyebrow="Evidence")
-    obs = db_manager.get_all_observations_df()
+    active_case_id = st.session_state.get("active_investigation_id")
+    if active_case_id:
+        st.caption(f"📁 Case Scope Active: `{active_case_id}`")
+    obs = db_manager.get_all_observations_df(investigation_id=active_case_id)
     if obs.empty:
-        st.info("No observations yet. Run CCTV, image or audio analysis.")
+        st.info("No observations yet for the active case. Run CCTV, image or audio analysis.")
         st.page_link("ui/pages/cctv_analysis.py", label="CCTV analysis", icon=":material/videocam:")
         return
     t_browse, t_record, t_search = st.tabs(["Browse", "Evidence record", "Keyword search"])

@@ -83,6 +83,16 @@ def save_uploaded_find_video(uploaded_file, environment: str, camera_id: Optiona
 
     size_mb = round(len(bytes_data) / (1024 * 1024), 2)
 
+    from services.gatekeeper.gatekeeper import validate_evidence_file
+
+    ok_file, val_reason, val_details = validate_evidence_file(dest_path, expected_modality="CCTV")
+    if not ok_file:
+        try:
+            dest_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ValueError(f"FIND upload rejected by Gatekeeper: {val_reason}")
+
     # Probe duration
     duration_sec = 0.0
     try:
@@ -103,6 +113,7 @@ def save_uploaded_find_video(uploaded_file, environment: str, camera_id: Optiona
         duration_sec=duration_sec,
         camera_id=camera_id,
     )
+    record["sha256_hash"] = val_details.get("sha256", "")
     # Every uploaded video is hashed and queued for the Digital Forensics examination.
     try:
         from services.forensics import examination as FX

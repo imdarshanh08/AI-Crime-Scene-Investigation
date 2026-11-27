@@ -51,3 +51,6 @@ backup_*/
 scratch/
 models/
 .ultralytics/
+
+# Generated audit fixtures (large embedded HTML)
+tests/audit_fixtures/

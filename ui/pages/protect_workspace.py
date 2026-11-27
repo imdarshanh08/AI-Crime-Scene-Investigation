@@ -26,6 +26,8 @@ from services.protect.protect_engine import (
     delete_protect_sim_footage,
     extract_simulation_frame,
     extract_video_clip,
+    finalize_segment_with_hash,
+    get_live_monitor_registry,
     get_protect_sim_footage,
     import_protect_alert_to_investigate,
     mask_rtsp_credentials,
@@ -200,6 +202,12 @@ def render() -> None:
                 )
 
         st.write("")
+        with st.expander("🛡️ Live Bounded Queue & Forensic Stream Health Telemetry", expanded=False):
+            reg_summary = get_live_monitor_registry().summary()
+            if reg_summary:
+                st.dataframe(pd.DataFrame.from_dict(reg_summary, orient="index"), use_container_width=True)
+            else:
+                st.caption("No active stream frames sampled yet in this process. Start a simulation or RTSP stream sample to populate bounded-queue telemetry.")
         st.subheader("⚡ Operational Mode Selection")
 
         mode = st.radio(

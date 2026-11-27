@@ -949,6 +949,154 @@ def _migration_14_forensic_core(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migration_15_image_forensics_and_hybrid_3d(conn: sqlite3.Connection) -> None:
+    """Digital Forensics 2.0 Image Forensics + Hybrid 3D Incident Reconstruction tables."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS image_forensic_reports (
+            report_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            source_id TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            file_format TEXT DEFAULT '',
+            width INTEGER DEFAULT 0,
+            height INTEGER DEFAULT 0,
+            sha256_hash TEXT NOT NULL,
+            exif_json TEXT DEFAULT '{}',
+            compression_json TEXT DEFAULT '{}',
+            ela_mean REAL DEFAULT 0.0,
+            ela_max REAL DEFAULT 0.0,
+            ela_p95 REAL DEFAULT 0.0,
+            noise_variance_std REAL DEFAULT 0.0,
+            ela_heatmap_path TEXT DEFAULT '',
+            noise_map_path TEXT DEFAULT '',
+            screening_status TEXT DEFAULT 'COMPLETED',
+            indicators_json TEXT DEFAULT '[]',
+            summary TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_img_forensic_src ON image_forensic_reports(source_id);
+
+        CREATE TABLE IF NOT EXISTS hybrid_reconstructions (
+            recon_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL DEFAULT 'INV-2026-HQ-0941',
+            title TEXT NOT NULL,
+            mode TEXT NOT NULL,                 -- CCTV | TEXT | VOICE | HYBRID
+            scene_type TEXT NOT NULL,           -- Room | Office | Corridor | Entrance | Parking | Outdoor | Custom
+            scene_config_json TEXT DEFAULT '{}',
+            is_approximate_geometry INTEGER NOT NULL DEFAULT 1,
+            narrative_text TEXT DEFAULT '',
+            voice_transcript_orig TEXT DEFAULT '',
+            voice_transcript_en TEXT DEFAULT '',
+            voice_language TEXT DEFAULT '',
+            conflicts_json TEXT DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hybrid_events (
+            event_id TEXT PRIMARY KEY,
+            recon_id TEXT NOT NULL,
+            timestamp_sec REAL NOT NULL DEFAULT 0.0,
+            end_sec REAL NOT NULL DEFAULT 0.0,
+            time_label TEXT DEFAULT '',
+            entity_id TEXT NOT NULL,
+            entity_label TEXT NOT NULL,
+            entity_type TEXT NOT NULL DEFAULT 'person',
+            action TEXT NOT NULL,
+            location TEXT DEFAULT 'Unknown',
+            target_object TEXT DEFAULT '',
+            pos_x REAL NOT NULL DEFAULT 0.0,
+            pos_y REAL NOT NULL DEFAULT 0.0,
+            pos_z REAL NOT NULL DEFAULT 0.0,
+            dest_x REAL NOT NULL DEFAULT 0.0,
+            dest_y REAL NOT NULL DEFAULT 0.0,
+            dest_z REAL NOT NULL DEFAULT 0.0,
+            source_type TEXT NOT NULL,          -- CCTV | TEXT_NARRATIVE | VOICE_NARRATIVE | HYBRID
+            source_ref TEXT DEFAULT '',
+            evidence_id TEXT DEFAULT '',
+            camera_id TEXT DEFAULT '',
+            confidence REAL DEFAULT 0.5,
+            epistemic_status TEXT NOT NULL DEFAULT 'HYPOTHETICAL', -- OBSERVED | INFERRED | HYPOTHETICAL
+            uncertainty_reason TEXT DEFAULT '',
+            conflict_group TEXT DEFAULT '',
+            review_status TEXT NOT NULL DEFAULT 'Pending',
+            reviewer_notes TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (recon_id) REFERENCES hybrid_reconstructions(recon_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_hybrid_ev_recon ON hybrid_events(recon_id);
+
+        CREATE TABLE IF NOT EXISTS hybrid_event_reviews (
+            review_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL,
+            recon_id TEXT NOT NULL,
+            action TEXT NOT NULL,               -- APPROVE | REJECT | FLAG | COMMENT | REQUEST_EVIDENCE
+            notes TEXT DEFAULT '',
+            reviewer TEXT DEFAULT 'Investigator',
+            timestamp TEXT NOT NULL,
+            FOREIGN KEY (event_id) REFERENCES hybrid_events(event_id) ON DELETE CASCADE
+        );
+    """)
+
+
+def _migration_16_gatekeeper_and_durable_jobs(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS evidence_lifecycle (
+            source_id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'REGISTERED',
+            sha256 TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            last_reason TEXT DEFAULT '',
+            FOREIGN KEY (source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_ev_lifecycle_case ON evidence_lifecycle(case_id, state);
+
+        CREATE TABLE IF NOT EXISTS processing_jobs (
+            job_id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL,
+            source_id TEXT DEFAULT '',
+            operation TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'QUEUED',
+            progress REAL NOT NULL DEFAULT 0.0,
+            payload_json TEXT DEFAULT '{}',
+            result_json TEXT DEFAULT '{}',
+            error TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            finished_at TEXT DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_jobs_status ON processing_jobs(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS gatekeeper_decisions (
+            decision_id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL,
+            source_id TEXT DEFAULT '',
+            operation TEXT NOT NULL,
+            allowed INTEGER NOT NULL,
+            state_at_check TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            details_json TEXT DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_gk_dec_source ON gatekeeper_decisions(source_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS chain_of_custody_events (
+            event_id TEXT PRIMARY KEY,
+            case_id TEXT NOT NULL,
+            source_id TEXT DEFAULT '',
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            sha256_before TEXT DEFAULT '',
+            sha256_after TEXT DEFAULT '',
+            details TEXT DEFAULT '',
+            timestamp TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_coc_source ON chain_of_custody_events(source_id, timestamp);
+    """)
+
+
 MIGRATIONS = [
     (2, "Source metadata: recorded_start, location, processing status; import camera anchors", _migration_2_source_metadata),
     (3, "Relationship and review-status indexes", _migration_3_relationship_indexes),
@@ -964,6 +1112,8 @@ MIGRATIONS = [
     (12, "TRACE-AI Platform: Synchronize alert notifications", _migration_12_backfill_protect_notifications),
     (13, "TRACE-AI PROTECT: Intelligent Threat Assessment, Acknowledgement & Escalation", _migration_13_threat_assessment_and_escalation_engine),
     (14, "Digital Forensics Core: examinations, per-test results, timestamped findings", _migration_14_forensic_core),
+    (15, "Digital Forensics 2.0 Image Forensics & Hybrid 3D Incident Reconstruction", _migration_15_image_forensics_and_hybrid_3d),
+    (16, "Evidence Gatekeeper lifecycle, durable jobs, decisions & chain of custody", _migration_16_gatekeeper_and_durable_jobs),
 ]
 
 
@@ -1104,6 +1254,60 @@ def get_all_sources(modality: Optional[str] = None) -> List[Dict[str, Any]]:
             rows = conn.execute(
                 "SELECT * FROM evidence_sources ORDER BY upload_time DESC"
             ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_investigations() -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT * FROM investigations ORDER BY created_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def create_investigation(
+    title: str,
+    case_number: str = "",
+    lead_investigator: str = "Senior Digital Forensics Detective",
+    description: str = "",
+    investigation_id: Optional[str] = None,
+    status: str = "Active",
+) -> Dict[str, Any]:
+    now = _now()
+    inv_id = investigation_id or f"INV-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+    cnum = case_number or f"CR-{datetime.now().strftime('%Y-%m%d')}"
+    clean_title = (title or "").strip() or inv_id
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT INTO investigations (
+                investigation_id, title, case_number, lead_investigator, description, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(investigation_id) DO UPDATE SET
+                title = excluded.title,
+                case_number = excluded.case_number,
+                lead_investigator = excluded.lead_investigator,
+                description = excluded.description,
+                status = excluded.status,
+                updated_at = excluded.updated_at
+        """, (inv_id, clean_title, cnum, lead_investigator, description, status, now, now))
+        log_investigator_action("Created Investigation Case", "Investigation", inv_id, f"Title: {clean_title} ({cnum})", conn=conn)
+        row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?", (inv_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_sources_for_case(
+    investigation_id: str,
+    modality: Optional[str] = None,
+    exclude_test: bool = True,
+) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        q = "SELECT * FROM evidence_sources WHERE investigation_id = ?"
+        params: list[Any] = [investigation_id]
+        if modality:
+            q += " AND modality = ?"
+            params.append(modality)
+        if exclude_test:
+            q += " AND source_id NOT LIKE 'src_prot_%' AND UPPER(source_id) NOT LIKE '%TEST%' AND UPPER(source_name) NOT LIKE '%UNITTEST%'"
+        q += " ORDER BY upload_time DESC"
+        rows = conn.execute(q, tuple(params)).fetchall()
         return [dict(r) for r in rows]
 
 
@@ -1260,15 +1464,25 @@ def save_observations_batch(observations: List[Dict[str, Any]]) -> Dict[str, int
     return {"inserted": inserted, "refreshed": refreshed}
 
 
-def get_all_observations_df(modality: Optional[str] = None) -> pd.DataFrame:
+def get_all_observations_df(
+    modality: Optional[str] = None,
+    investigation_id: Optional[str] = None,
+) -> pd.DataFrame:
     with get_db_connection() as conn:
-        query = "SELECT * FROM observations"
-        params = ()
+        query = "SELECT o.* FROM observations o"
+        clauses = []
+        params: list[Any] = []
+        if investigation_id:
+            query += " INNER JOIN evidence_sources s ON o.source_id = s.source_id"
+            clauses.append("s.investigation_id = ?")
+            params.append(investigation_id)
         if modality:
-            query += " WHERE modality = ?"
-            params = (modality,)
-        query += " ORDER BY timestamp_seconds ASC, observation_id ASC"
-        df = pd.read_sql_query(query, conn, params=params)
+            clauses.append("o.modality = ?")
+            params.append(modality)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY o.timestamp_seconds ASC, o.observation_id ASC"
+        df = pd.read_sql_query(query, conn, params=tuple(params))
 
     if df.empty:
         return pd.DataFrame()
@@ -1425,29 +1639,8 @@ def get_graph_relationships() -> pd.DataFrame:
 
 # -------------------------------------------------------------
 # INVESTIGATION MANAGEMENT & CASE ISOLATION
+# (create_investigation defined above with full upsert support)
 # -------------------------------------------------------------
-
-def create_investigation(
-    investigation_id: str,
-    title: str,
-    case_number: str,
-    lead_investigator: str,
-    description: str = "",
-    status: str = "Active"
-) -> Dict[str, Any]:
-    now = _now()
-    with get_db_connection() as conn:
-        conn.execute("""
-            INSERT INTO investigations (investigation_id, title, case_number, lead_investigator, description, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(investigation_id) DO UPDATE SET
-                title = excluded.title, case_number = excluded.case_number,
-                lead_investigator = excluded.lead_investigator, description = excluded.description,
-                status = excluded.status, updated_at = excluded.updated_at
-        """, (investigation_id, title, case_number, lead_investigator, description, status, now, now))
-        log_investigator_action("Investigation created/updated", "Investigation", investigation_id, f"{title} ({case_number})", conn=conn)
-        row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?", (investigation_id,)).fetchone()
-        return dict(row) if row else {}
 
 
 def get_all_investigations() -> List[Dict[str, Any]]:
@@ -2880,6 +3073,196 @@ def get_protect_review_history(alert_id: Optional[str] = None) -> List[Dict[str,
         return rows
 
 
+# ---------------------------------------------------------------------------
+# Digital Forensics 2.0: Image Forensic Reports
+# ---------------------------------------------------------------------------
+def save_image_forensic_report(report: Dict[str, Any]) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO image_forensic_reports (
+                report_id, investigation_id, source_id, file_name, file_format,
+                width, height, sha256_hash, exif_json, compression_json,
+                ela_mean, ela_max, ela_p95, noise_variance_std,
+                ela_heatmap_path, noise_map_path, screening_status,
+                indicators_json, summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            report["report_id"],
+            report.get("investigation_id", "INV-2026-HQ-0941"),
+            report["source_id"],
+            report["file_name"],
+            report.get("file_format", ""),
+            int(report.get("width", 0)),
+            int(report.get("height", 0)),
+            report["sha256_hash"],
+            json.dumps(report.get("exif", {})),
+            json.dumps(report.get("compression", {})),
+            float(report.get("ela_mean", 0.0)),
+            float(report.get("ela_max", 0.0)),
+            float(report.get("ela_p95", 0.0)),
+            float(report.get("noise_variance_std", 0.0)),
+            report.get("ela_heatmap_path", ""),
+            report.get("noise_map_path", ""),
+            report.get("screening_status", "COMPLETED"),
+            json.dumps(report.get("indicators", [])),
+            report.get("summary", ""),
+            report.get("created_at", now),
+        ))
+
+
+def get_image_forensic_reports(source_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        if source_id:
+            rows = conn.execute(
+                "SELECT * FROM image_forensic_reports WHERE source_id = ? ORDER BY created_at DESC",
+                (source_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM image_forensic_reports ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Hybrid 3D Incident Reconstruction CRUD
+# ---------------------------------------------------------------------------
+def save_hybrid_reconstruction(recon: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
+    now = _now()
+    recon_id = recon.get("recon_id") or f"RECON-{uuid.uuid4().hex[:10].upper()}"
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO hybrid_reconstructions (
+                recon_id, investigation_id, title, mode, scene_type, scene_config_json,
+                is_approximate_geometry, narrative_text, voice_transcript_orig,
+                voice_transcript_en, voice_language, conflicts_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            recon_id,
+            recon.get("investigation_id", "INV-2026-HQ-0941"),
+            recon.get("title", "Hybrid 3D Reconstruction"),
+            recon.get("mode", "HYBRID"),
+            recon.get("scene_type", "Room"),
+            json.dumps(recon.get("scene_config", {})),
+            1 if recon.get("is_approximate_geometry", True) else 0,
+            recon.get("narrative_text", ""),
+            recon.get("voice_transcript_orig", ""),
+            recon.get("voice_transcript_en", ""),
+            recon.get("voice_language", ""),
+            json.dumps(recon.get("conflicts", [])),
+            recon.get("created_at", now),
+            now,
+        ))
+        conn.execute("DELETE FROM hybrid_events WHERE recon_id = ?", (recon_id,))
+        for ev in events:
+            conn.execute("""
+                INSERT INTO hybrid_events (
+                    event_id, recon_id, timestamp_sec, end_sec, time_label,
+                    entity_id, entity_label, entity_type, action, location, target_object,
+                    pos_x, pos_y, pos_z, dest_x, dest_y, dest_z,
+                    source_type, source_ref, evidence_id, camera_id,
+                    confidence, epistemic_status, uncertainty_reason, conflict_group,
+                    review_status, reviewer_notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                ev["event_id"],
+                recon_id,
+                float(ev.get("timestamp_sec", 0.0)),
+                float(ev.get("end_sec", ev.get("timestamp_sec", 0.0))),
+                ev.get("time_label", ""),
+                ev.get("entity_id", "ENT-1"),
+                ev.get("entity_label", "Person"),
+                ev.get("entity_type", "person"),
+                ev.get("action", "appears"),
+                ev.get("location", "Unknown"),
+                ev.get("target_object", ""),
+                float(ev.get("pos_x", 0.0)),
+                float(ev.get("pos_y", 0.0)),
+                float(ev.get("pos_z", 0.0)),
+                float(ev.get("dest_x", ev.get("pos_x", 0.0))),
+                float(ev.get("dest_y", ev.get("pos_y", 0.0))),
+                float(ev.get("dest_z", ev.get("pos_z", 0.0))),
+                ev.get("source_type", "HYBRID"),
+                ev.get("source_ref", ""),
+                ev.get("evidence_id", ""),
+                ev.get("camera_id", ""),
+                float(ev.get("confidence", 0.5)),
+                ev.get("epistemic_status", "HYPOTHETICAL"),
+                ev.get("uncertainty_reason", ""),
+                ev.get("conflict_group", ""),
+                ev.get("review_status", "Pending"),
+                ev.get("reviewer_notes", ""),
+                now,
+            ))
+        log_investigator_action(
+            "Saved Hybrid 3D Reconstruction", "HybridReconstruction", recon_id,
+            f"Mode: {recon.get('mode')}, Scene: {recon.get('scene_type')}, Events: {len(events)}",
+            conn=conn,
+        )
+    return recon_id
+
+
+def get_hybrid_reconstructions() -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT * FROM hybrid_reconstructions ORDER BY updated_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_hybrid_events(recon_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM hybrid_events WHERE recon_id = ? ORDER BY timestamp_sec ASC, event_id ASC",
+            (recon_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def review_hybrid_event(
+    event_id: str,
+    recon_id: str,
+    action: str,
+    notes: str = "",
+    reviewer: str = "Investigator",
+) -> None:
+    now = _now()
+    status_map = {
+        "APPROVE": "Approved",
+        "REJECT": "Rejected",
+        "FLAG": "Flagged",
+        "REQUEST_EVIDENCE": "Further Evidence Requested",
+    }
+    rev_id = f"HREV-{uuid.uuid4().hex[:10].upper()}"
+    with get_db_connection() as conn:
+        if action.upper() in status_map:
+            conn.execute(
+                "UPDATE hybrid_events SET review_status = ?, reviewer_notes = ? WHERE event_id = ?",
+                (status_map[action.upper()], notes, event_id),
+            )
+        elif notes:
+            conn.execute(
+                "UPDATE hybrid_events SET reviewer_notes = ? WHERE event_id = ?",
+                (notes, event_id),
+            )
+        conn.execute("""
+            INSERT INTO hybrid_event_reviews (review_id, event_id, recon_id, action, notes, reviewer, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (rev_id, event_id, recon_id, action.upper(), notes, reviewer, now))
+        log_investigator_action(
+            f"3D Event Review ({action.upper()})", "HybridEvent", event_id,
+            f"Recon: {recon_id}, Notes: {notes[:120]}", conn=conn,
+        )
+
+
+def get_hybrid_event_reviews(recon_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM hybrid_event_reviews WHERE recon_id = ? ORDER BY timestamp DESC",
+            (recon_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def get_protect_acknowledgements(alert_id: Optional[str] = None) -> List[Dict[str, Any]]:
     with get_db_connection() as conn:
         q = "SELECT * FROM protect_acknowledgements WHERE 1=1"
@@ -2928,3 +3311,193 @@ def get_protect_review_history(alert_id: Optional[str] = None) -> List[Dict[str,
             r["reason_or_notes"] = r.get("reason", "")
             r["created_at"] = r.get("timestamp", "")
         return rows
+
+
+# ---------------------------------------------------------------------------
+# Digital Forensics 2.0: Image Forensic Reports
+# ---------------------------------------------------------------------------
+def save_image_forensic_report(report: Dict[str, Any]) -> None:
+    now = _now()
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO image_forensic_reports (
+                report_id, investigation_id, source_id, file_name, file_format,
+                width, height, sha256_hash, exif_json, compression_json,
+                ela_mean, ela_max, ela_p95, noise_variance_std,
+                ela_heatmap_path, noise_map_path, screening_status,
+                indicators_json, summary, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            report["report_id"],
+            report.get("investigation_id", "INV-2026-HQ-0941"),
+            report["source_id"],
+            report["file_name"],
+            report.get("file_format", ""),
+            int(report.get("width", 0)),
+            int(report.get("height", 0)),
+            report["sha256_hash"],
+            json.dumps(report.get("exif", {})),
+            json.dumps(report.get("compression", {})),
+            float(report.get("ela_mean", 0.0)),
+            float(report.get("ela_max", 0.0)),
+            float(report.get("ela_p95", 0.0)),
+            float(report.get("noise_variance_std", 0.0)),
+            report.get("ela_heatmap_path", ""),
+            report.get("noise_map_path", ""),
+            report.get("screening_status", "COMPLETED"),
+            json.dumps(report.get("indicators", [])),
+            report.get("summary", ""),
+            report.get("created_at", now),
+        ))
+
+
+def get_image_forensic_reports(source_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        if source_id:
+            rows = conn.execute(
+                "SELECT * FROM image_forensic_reports WHERE source_id = ? ORDER BY created_at DESC",
+                (source_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM image_forensic_reports ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Hybrid 3D Incident Reconstruction CRUD
+# ---------------------------------------------------------------------------
+def save_hybrid_reconstruction(recon: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
+    now = _now()
+    recon_id = recon.get("recon_id") or f"RECON-{uuid.uuid4().hex[:10].upper()}"
+    with get_db_connection() as conn:
+        conn.execute("""
+            INSERT OR REPLACE INTO hybrid_reconstructions (
+                recon_id, investigation_id, title, mode, scene_type, scene_config_json,
+                is_approximate_geometry, narrative_text, voice_transcript_orig,
+                voice_transcript_en, voice_language, conflicts_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            recon_id,
+            recon.get("investigation_id", "INV-2026-HQ-0941"),
+            recon.get("title", "Hybrid 3D Reconstruction"),
+            recon.get("mode", "HYBRID"),
+            recon.get("scene_type", "Room"),
+            json.dumps(recon.get("scene_config", {})),
+            1 if recon.get("is_approximate_geometry", True) else 0,
+            recon.get("narrative_text", ""),
+            recon.get("voice_transcript_orig", ""),
+            recon.get("voice_transcript_en", ""),
+            recon.get("voice_language", ""),
+            json.dumps(recon.get("conflicts", [])),
+            recon.get("created_at", now),
+            now,
+        ))
+        conn.execute("DELETE FROM hybrid_events WHERE recon_id = ?", (recon_id,))
+        for ev in events:
+            conn.execute("""
+                INSERT INTO hybrid_events (
+                    event_id, recon_id, timestamp_sec, end_sec, time_label,
+                    entity_id, entity_label, entity_type, action, location, target_object,
+                    pos_x, pos_y, pos_z, dest_x, dest_y, dest_z,
+                    source_type, source_ref, evidence_id, camera_id,
+                    confidence, epistemic_status, uncertainty_reason, conflict_group,
+                    review_status, reviewer_notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                ev["event_id"],
+                recon_id,
+                float(ev.get("timestamp_sec", 0.0)),
+                float(ev.get("end_sec", ev.get("timestamp_sec", 0.0))),
+                ev.get("time_label", ""),
+                ev.get("entity_id", "ENT-1"),
+                ev.get("entity_label", "Person"),
+                ev.get("entity_type", "person"),
+                ev.get("action", "appears"),
+                ev.get("location", "Unknown"),
+                ev.get("target_object", ""),
+                float(ev.get("pos_x", 0.0)),
+                float(ev.get("pos_y", 0.0)),
+                float(ev.get("pos_z", 0.0)),
+                float(ev.get("dest_x", ev.get("pos_x", 0.0))),
+                float(ev.get("dest_y", ev.get("pos_y", 0.0))),
+                float(ev.get("dest_z", ev.get("pos_z", 0.0))),
+                ev.get("source_type", "HYBRID"),
+                ev.get("source_ref", ""),
+                ev.get("evidence_id", ""),
+                ev.get("camera_id", ""),
+                float(ev.get("confidence", 0.5)),
+                ev.get("epistemic_status", "HYPOTHETICAL"),
+                ev.get("uncertainty_reason", ""),
+                ev.get("conflict_group", ""),
+                ev.get("review_status", "Pending"),
+                ev.get("reviewer_notes", ""),
+                now,
+            ))
+        log_investigator_action(
+            "Saved Hybrid 3D Reconstruction", "HybridReconstruction", recon_id,
+            f"Mode: {recon.get('mode')}, Scene: {recon.get('scene_type')}, Events: {len(events)}",
+            conn=conn,
+        )
+    return recon_id
+
+
+def get_hybrid_reconstructions() -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute("SELECT * FROM hybrid_reconstructions ORDER BY updated_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_hybrid_events(recon_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM hybrid_events WHERE recon_id = ? ORDER BY timestamp_sec ASC, event_id ASC",
+            (recon_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def review_hybrid_event(
+    event_id: str,
+    recon_id: str,
+    action: str,
+    notes: str = "",
+    reviewer: str = "Investigator",
+) -> None:
+    now = _now()
+    status_map = {
+        "APPROVE": "Approved",
+        "REJECT": "Rejected",
+        "FLAG": "Flagged",
+        "REQUEST_EVIDENCE": "Further Evidence Requested",
+    }
+    rev_id = f"HREV-{uuid.uuid4().hex[:10].upper()}"
+    with get_db_connection() as conn:
+        if action.upper() in status_map:
+            conn.execute(
+                "UPDATE hybrid_events SET review_status = ?, reviewer_notes = ? WHERE event_id = ?",
+                (status_map[action.upper()], notes, event_id),
+            )
+        elif notes:
+            conn.execute(
+                "UPDATE hybrid_events SET reviewer_notes = ? WHERE event_id = ?",
+                (notes, event_id),
+            )
+        conn.execute("""
+            INSERT INTO hybrid_event_reviews (review_id, event_id, recon_id, action, notes, reviewer, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (rev_id, event_id, recon_id, action.upper(), notes, reviewer, now))
+        log_investigator_action(
+            f"3D Event Review ({action.upper()})", "HybridEvent", event_id,
+            f"Recon: {recon_id}, Notes: {notes[:120]}", conn=conn,
+        )
+
+
+def get_hybrid_event_reviews(recon_id: str) -> List[Dict[str, Any]]:
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM hybrid_event_reviews WHERE recon_id = ? ORDER BY timestamp DESC",
+            (recon_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]

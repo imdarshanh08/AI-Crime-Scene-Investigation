@@ -1,0 +1,42 @@
+"""TRACE-AI Evidence Gatekeeper package."""
+
+from services.gatekeeper.gatekeeper import (
+    ALLOWED_TRANSITIONS,
+    LIFECYCLE_STATES,
+    DuplicateJobError,
+    GatekeeperDecision,
+    authorize_operation,
+    cancel_job,
+    complete_job,
+    create_job,
+    fail_job,
+    get_chain_of_custody,
+    get_lifecycle_state,
+    list_jobs,
+    recover_interrupted_jobs,
+    record_custody_event,
+    register_evidence_lifecycle,
+    transition_lifecycle,
+    update_job,
+    validate_evidence_file,
+)
+
+__all__ = [
+    "ALLOWED_TRANSITIONS",
+    "LIFECYCLE_STATES",
+    "GatekeeperDecision",
+    "authorize_operation",
+    "cancel_job",
+    "complete_job",
+    "create_job",
+    "fail_job",
+    "get_chain_of_custody",
+    "get_lifecycle_state",
+    "list_jobs",
+    "recover_interrupted_jobs",
+    "record_custody_event",
+    "register_evidence_lifecycle",
+    "transition_lifecycle",
+    "update_job",
+    "validate_evidence_file",
+]

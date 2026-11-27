@@ -90,6 +90,18 @@ def run_cctv_detection_tracking(
     - annotated_video_path: path to output annotated MP4 video
     - preview_images: list of {image, caption} dicts for UI display
     """
+    from services.gatekeeper import authorize_operation, validate_evidence_file
+    from storage import db_manager
+
+    if db_manager.get_source_by_id(video_id) is not None:
+        decision = authorize_operation(video_id, "VIDEO_DETECTION")
+        if not decision.allowed:
+            raise PermissionError(f"Gatekeeper blocked VIDEO_DETECTION: {decision.reason}")
+    else:
+        ok, reason, _ = validate_evidence_file(video_path, expected_modality="CCTV")
+        if not ok:
+            raise RuntimeError(f"Evidence validation failed: {reason}")
+
     device, device_desc = get_optimal_device()
     model = load_model(fresh=True)
 

@@ -40,8 +40,13 @@ def _queue_examination(source: Dict[str, Any], batch_id: Optional[str]) -> Optio
         return None
 
 
-def register_upload(uploaded_file, modality: str, batch_id: Optional[str] = None) -> IntakeResult:
-    """Persist and register one Streamlit UploadedFile as evidence of the given modality."""
+def register_upload(
+    uploaded_file,
+    modality: str,
+    batch_id: Optional[str] = None,
+    investigation_id: str = "INV-2026-HQ-0941",
+) -> IntakeResult:
+    """Persist and register one Streamlit UploadedFile as evidence of the given modality and case."""
     name = getattr(uploaded_file, "name", "upload")
     try:
         info = media_processor.save_uploaded_stream(uploaded_file, UPLOAD_DIR)
@@ -58,7 +63,7 @@ def register_upload(uploaded_file, modality: str, batch_id: Optional[str] = None
             prev = forensic_store.latest_for_hash(existing["sha256_hash"])
             exam_id = prev["exam_id"] if prev else _queue_examination(existing, batch_id)
         return IntakeResult("duplicate", f"{name} is already registered as {existing['camera_id']} "
-                                         "(identical SHA-256).", existing, exam_id)
+                                         f"in case {existing.get('investigation_id', 'INV-2026-HQ-0941')} (identical SHA-256).", existing, exam_id)
 
     meta: Dict[str, Any] = {}
     if modality == "CCTV":
@@ -70,7 +75,8 @@ def register_upload(uploaded_file, modality: str, batch_id: Optional[str] = None
     device_id = db_manager.next_camera_id(ID_PREFIX.get(modality, "SRC"))
     db_manager.save_source_record(
         source_id=info["id"], source_name=name, file_path=info["path"], modality=modality,
-        camera_id=device_id, file_size_bytes=info["size_bytes"], sha256_hash=info["sha256"], **meta,
+        camera_id=device_id, file_size_bytes=info["size_bytes"], sha256_hash=info["sha256"],
+        investigation_id=investigation_id, **meta,
     )
     db_manager.log_investigator_action(
         action=f"Registered {modality} evidence", entity_type=modality, entity_id=info["id"],
@@ -78,5 +84,16 @@ def register_upload(uploaded_file, modality: str, batch_id: Optional[str] = None
     )
     log.info("registered %s %s as %s", modality, name, device_id)
     source = db_manager.get_source_by_id(info["id"])
+    try:
+        from services.gatekeeper import register_evidence_lifecycle
+        register_evidence_lifecycle(
+            source_id=info["id"],
+            case_id=investigation_id,
+            sha256=info["sha256"],
+            state="REGISTERED",
+            reason=f"Intake registration ({modality})",
+        )
+    except Exception as gk_exc:
+        log.warning("gatekeeper registration warning for %s: %s", info["id"], gk_exc)
     exam_id = _queue_examination(source, batch_id) if modality == "CCTV" else None
     return IntakeResult("registered", f"{name} registered as {device_id}.", source, exam_id)

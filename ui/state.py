@@ -94,9 +94,12 @@ def _graph_for(fingerprint: str, _data):
     return build_evidence_graph(_data)
 
 
-def get_evidence_graph(source_id: Optional[str] = None):
-    """Current evidence graph. Supports strict single-video isolation when source_id is specified."""
+def get_evidence_graph(
+    source_id: Optional[str] = None,
+    investigation_id: Optional[str] = None,
+):
+    """Current evidence graph. Supports single-video and case-level isolation."""
     from services.evidence_graph.engine import load_case_data
 
-    data = load_case_data(source_id=source_id)
+    data = load_case_data(source_id=source_id, investigation_id=investigation_id)
     return _graph_for(data.fingerprint(), data)

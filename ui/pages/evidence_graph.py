@@ -11,6 +11,7 @@ import streamlit as st
 from services.evidence_graph import analysis as A
 from services.evidence_graph import schema as S
 from services.evidence_graph.visualization import LAYOUTS, render_graph_html
+from ui.components_graph.cytoscape_viewer import render_cytoscape_graph_html
 from storage import db_manager
 from ui.components import page_header
 from ui.state import REVIEW_STATUSES, clean_text, fmt_pct, get_evidence_graph, sync_session_from_database
@@ -95,8 +96,13 @@ def render():
         eyebrow="Analysis",
     )
     
-    # Scope Isolation: ONE SELECTED VIDEO = ONE INDEPENDENT GRAPH
-    all_sources = db_manager.get_all_sources()
+    # Scope Isolation: Active Case + Single Video Isolation
+    active_case_id = st.session_state.get("active_investigation_id")
+    all_sources = (
+        db_manager.get_sources_for_case(active_case_id, exclude_test=True)
+        if active_case_id
+        else db_manager.get_all_sources()
+    )
     scope_options = {"🌐 Entire Case (Cross-Camera Correlation Network)": None}
     for s in all_sources:
         scope_options[f"📹 Single Video: {s.get('source_name')} ({s.get('camera_id')} - {s['source_id'][:8]})"] = s["source_id"]
@@ -106,7 +112,7 @@ def render():
         chosen_scope_label = st.selectbox(
             "Evidence Graph Scope Isolation",
             list(scope_options.keys()),
-            help="Enforces single-video isolation. Select a specific video feed to view its independent graph, or choose Entire Case to inspect cross-camera links.",
+            help="Enforces single-video and case isolation. Select a specific video feed to view its independent graph, or choose Entire Case to inspect cross-camera links.",
         )
     chosen_source_id = scope_options[chosen_scope_label]
     with sc_col2:
@@ -114,9 +120,9 @@ def render():
         if chosen_source_id:
             st.caption(f"🔒 Isolated to `{chosen_source_id[:8]}`")
         else:
-            st.caption("🌐 Multi-Camera Network Active")
+            st.caption(f"🌐 Case `{active_case_id or 'ALL'}` Network Active")
 
-    eg = get_evidence_graph(source_id=chosen_source_id)
+    eg = get_evidence_graph(source_id=chosen_source_id, investigation_id=active_case_id)
     G = eg.graph
     if G.number_of_nodes() == 0:
         st.info("No evidence yet. Upload and analyse evidence first.")
@@ -147,13 +153,21 @@ def render():
             min_conf = st.slider("Minimum confidence", 0.0, 1.0, 0.0, 0.05, key="g_minconf")
 
         cams = sorted(d["camera_id"] for _, d in G.nodes(data=True) if d["type"] == S.CAMERA)
-        g1, g2, g3 = st.columns([2, 2, 1.4])
+        g1, g2, g3, g4 = st.columns([1.6, 1.4, 1.8, 1.2])
         with g1:
             cam_filter = st.multiselect("Cameras", cams, default=[], key="g_cams", placeholder="All cameras")
         with g2:
+            review_filter = st.multiselect(
+                "Review status",
+                REVIEW_STATUSES + ["System"],
+                default=[],
+                key="g_review_status",
+                placeholder="All statuses",
+            )
+        with g3:
             time_mode = st.radio("Time filter", ["None", "Seconds from recording start", "Wall clock (anchored only)"],
                                  horizontal=True, key="g_time_mode")
-        with g3:
+        with g4:
             layout = st.selectbox("Layout", LAYOUTS, key="g_layout")
 
         window_nodes = None
@@ -259,6 +273,9 @@ def render():
     if cam_filter:
         nodes = {n for n in nodes if G.nodes[n].get("camera_id") in cam_filter
                  or G.nodes[n]["type"] in (S.LOCATION,) or n == focus}
+    if review_filter:
+        nodes = {n for n in nodes if (G.nodes[n].get("status") or "System") in review_filter
+                 or G.nodes[n]["type"] in S.STRUCTURAL_TYPES or n == focus}
     if window_nodes is not None:
         nodes = {n for n in nodes if n in window_nodes or G.nodes[n]["type"] in S.STRUCTURAL_TYPES or n == focus}
     highlight_nodes, highlight_edges = set(), set()
@@ -275,12 +292,41 @@ def render():
         nodes = set(keep) | highlight_nodes
 
     communities = A.evidence_communities(G) if colour_by == "Community" else None
-    html = render_graph_html(eg, nodes, layout=layout, highlight_nodes=highlight_nodes, highlight_edges=highlight_edges,
-                             communities=communities, show_thumbnails=thumbs, show_edge_labels=edge_labels,
-                             relations=set(rels), min_confidence=min_conf)
+    renderer_choice = st.radio(
+        "Graph Engine",
+        ["Cytoscape.js (Interactive)", "PyVis (Legacy)"],
+        horizontal=True,
+        key="g_engine_choice",
+    )
+    if renderer_choice.startswith("Cytoscape"):
+        html = render_cytoscape_graph_html(
+            eg,
+            nodes,
+            layout=layout,
+            highlight_nodes=highlight_nodes,
+            highlight_edges=highlight_edges,
+            communities=communities,
+            show_thumbnails=thumbs,
+            show_edge_labels=edge_labels,
+            relations=set(rels),
+            min_confidence=min_conf,
+        )
+    else:
+        html = render_graph_html(
+            eg,
+            nodes,
+            layout=layout,
+            highlight_nodes=highlight_nodes,
+            highlight_edges=highlight_edges,
+            communities=communities,
+            show_thumbnails=thumbs,
+            show_edge_labels=edge_labels,
+            relations=set(rels),
+            min_confidence=min_conf,
+        )
     if truncated:
         st.caption(f"Showing the first {MAX_RENDERED_NODES} items in time order. Narrow the filters or focus on an item.")
-    _iframe(html, 720)
+    _iframe(html, 740)
     st.caption("Shape and colour show the evidence type; the border shows the review status. Dashed lines are "
                "candidate or temporal relationships. Click any node or line for details.")
 

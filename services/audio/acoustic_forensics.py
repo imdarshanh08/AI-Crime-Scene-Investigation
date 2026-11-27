@@ -62,6 +62,75 @@ def extract_audio_waveform(media_path: str, target_sr: int = 16000) -> Tuple[np.
     return waveform, target_sr
 
 
+def extract_audio_metadata(media_path: str) -> Dict[str, Any]:
+    """Extract container audio stream metadata (sample rate, channels, codec, bit rate)."""
+    path_obj = Path(media_path)
+    meta: Dict[str, Any] = {
+        "has_audio": False,
+        "codec": "N/A",
+        "native_sample_rate": 0,
+        "channels": 0,
+        "bit_rate": 0,
+        "sample_format": "N/A",
+    }
+    if not path_obj.is_file():
+        return meta
+    try:
+        container = av.open(str(path_obj))
+        if container.streams.audio:
+            s = container.streams.audio[0]
+            meta = {
+                "has_audio": True,
+                "codec": s.codec_context.name or "unknown",
+                "native_sample_rate": int(s.codec_context.sample_rate or 0),
+                "channels": int(s.codec_context.channels or 0),
+                "bit_rate": int(s.bit_rate or getattr(s.codec_context, "bit_rate", 0) or 0),
+                "sample_format": str(getattr(s.codec_context.format, "name", "unknown")),
+            }
+        container.close()
+    except Exception as exc:
+        meta["error"] = str(exc)
+    return meta
+
+
+def render_waveform_image(waveform: np.ndarray, sr: int, output_path: Path) -> str:
+    """Render time-domain amplitude waveform PNG with clipping threshold guides."""
+    if len(waveform) < sr * 0.05:
+        return ""
+    w, h = 1000, 220
+    canvas = np.full((h, w, 3), (15, 23, 42), dtype=np.uint8)
+    mid = h // 2
+    cv2.line(canvas, (0, mid), (w, mid), (51, 65, 85), 1)
+    # Clipping guide lines at +/- 0.98
+    clip_y_top = int(mid - 0.98 * (h * 0.42))
+    clip_y_bot = int(mid + 0.98 * (h * 0.42))
+    cv2.line(canvas, (0, clip_y_top), (w, clip_y_top), (127, 29, 29), 1)
+    cv2.line(canvas, (0, clip_y_bot), (w, clip_y_bot), (127, 29, 29), 1)
+
+    step = max(1, len(waveform) // w)
+    for x in range(w):
+        seg = waveform[x * step : (x + 1) * step]
+        if seg.size == 0:
+            continue
+        hi = int(mid - float(np.max(seg)) * (h * 0.42))
+        lo = int(mid - float(np.min(seg)) * (h * 0.42))
+        color = (56, 189, 248) if (np.max(np.abs(seg)) < 0.98) else (68, 68, 239)
+        cv2.line(canvas, (x, max(0, hi)), (x, min(h - 1, lo)), color, 1)
+
+    cv2.putText(
+        canvas,
+        f"AUDIO WAVEFORM | SR: {sr}Hz | DURATION: {len(waveform)/sr:.2f}s",
+        (12, 20),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (226, 232, 240),
+        1,
+        cv2.LINE_AA,
+    )
+    cv2.imwrite(str(output_path), canvas)
+    return str(output_path)
+
+
 def render_spectrogram_image(waveform: np.ndarray, sr: int, output_path: Path) -> str:
     """Compute Mel-Spectrogram using torchaudio and render an annotated high-resolution PNG."""
     if len(waveform) < sr * 0.1:
@@ -246,20 +315,43 @@ def run_acoustic_forensic_audit(
     investigation_id: str = "INV-2026-HQ-0941",
 ) -> Dict[str, Any]:
     """Execute complete acoustic forensic pipeline on media evidence."""
+    audio_meta = extract_audio_metadata(media_path)
     waveform, sr = extract_audio_waveform(media_path, target_sr=16000)
 
     if len(waveform) == 0:
         return {
             "source_id": source_id,
             "has_audio": False,
+            "metadata": audio_meta,
             "events_detected": 0,
             "spectrogram_path": "",
+            "waveform_path": "",
             "message": "No decodeable audio stream present in evidence file.",
         }
 
-    # Render Spectrogram Image
+    # Signal quality & discontinuity metrics
+    clipped_samples = int(np.sum(np.abs(waveform) >= 0.98))
+    clipping_ratio = round(clipped_samples / max(len(waveform), 1), 6)
+    win = max(1, int(sr * 0.1))
+    num_w = len(waveform) // win
+    silence_windows = 0
+    discontinuities = 0
+    prev_rms = None
+    for idx in range(num_w):
+        seg = waveform[idx * win : (idx + 1) * win]
+        r = float(np.sqrt(np.mean(seg**2) + 1e-12))
+        if r < 0.003:
+            silence_windows += 1
+        if prev_rms is not None and abs(r - prev_rms) > 0.25 and (r < 0.002 or prev_rms < 0.002):
+            discontinuities += 1
+        prev_rms = r
+    silence_ratio = round(silence_windows / max(num_w, 1), 3)
+
+    # Render Spectrogram & Waveform Images
     spec_path = ACOUSTIC_DIR / f"{source_id}_spectrogram.png"
     render_spectrogram_image(waveform, sr, spec_path)
+    wave_path = ACOUSTIC_DIR / f"{source_id}_waveform.png"
+    render_waveform_image(waveform, sr, wave_path)
 
     # Detect sound events
     events = detect_sound_events(waveform, sr, source_id, investigation_id)
@@ -271,15 +363,21 @@ def run_acoustic_forensic_audit(
         action="ACOUSTIC_FORENSIC_ANALYSIS",
         entity_type="AcousticForensics",
         entity_id=source_id,
-        details=f"Analyzed {len(waveform)/sr:.2f}s audio: {len(events)} events detected",
+        details=f"Analyzed {len(waveform)/sr:.2f}s audio: {len(events)} events, clipping={clipping_ratio:.4f}, silence={silence_ratio:.2f}",
     )
 
     return {
         "source_id": source_id,
         "has_audio": True,
+        "metadata": audio_meta,
         "duration_sec": round(len(waveform) / sr, 2),
+        "clipped_samples": clipped_samples,
+        "clipping_ratio": clipping_ratio,
+        "silence_ratio": silence_ratio,
+        "discontinuities": discontinuities,
         "events_detected": len(events),
         "spectrogram_path": str(spec_path),
+        "waveform_path": str(wave_path),
         "events": events,
     }
 

@@ -22,6 +22,7 @@ import numpy as np
 from core.config import PROTECT_CLIPS_DIR, PROTECT_DIR, PROTECT_SNAPSHOTS_DIR, PROTECT_SIMULATION_UPLOADS_DIR
 from services.audio.acoustic_forensics import detect_sound_events, extract_audio_waveform
 from services.detection.yolo_detector import get_optimal_device, load_model
+from services.protect.live_monitor import MultiCameraMonitorRegistry, finalize_segment_with_hash
 from services.protect.threat_engine import (
     check_abandoned_object,
     check_after_hours,
@@ -80,6 +81,13 @@ INTRUDER_CLASSES = {
     "person", "car", "motorcycle", "bus", "truck", "bicycle",
     "backpack", "suitcase", "handbag",
 }
+
+_LIVE_MONITOR_REGISTRY = MultiCameraMonitorRegistry(max_queue_size=32)
+
+
+def get_live_monitor_registry() -> MultiCameraMonitorRegistry:
+    """Return the shared per-camera bounded queue and stream-health monitor registry."""
+    return _LIVE_MONITOR_REGISTRY
 
 
 def validate_and_open_image(path_or_bytes: Any) -> Tuple[bool, Optional[str], Optional[str]]:
@@ -507,9 +515,11 @@ def process_protect_stream_sample(
     Applies visual detection, zone intrusion check, acoustic correlation,
     evidence snapshot capture, and alert creation.
     """
+    monitor = get_live_monitor_registry().get(camera_id)
     cap = cv2.VideoCapture(stream_source)
     if not cap.isOpened():
         cap.release()
+        monitor.mark_disconnected()
         if is_simulation_mode:
             return {
                 "status": "SIMULATION_FILE_UNREADABLE",
@@ -554,6 +564,9 @@ def process_protect_stream_sample(
             }]
 
         frame_count = 0
+        latest_health = None
+        if not monitor.connected:
+            monitor.mark_reconnected()
 
         while frame_count < max_frames_to_sample:
             ret, frame = cap.read()
@@ -567,6 +580,9 @@ def process_protect_stream_sample(
             sampled_count += 1
             ts_sec = round(frame_count / fps, 2)
             ts_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            monitor.push_frame(frame, frame_count, ts=ts_sec)
+            _, latest_health = monitor.pop_and_inspect()
 
             results = model.track(frame, persist=True, device=device, verbose=False, tracker="bytetrack.yaml")
             if not results or results[0].boxes is None:
@@ -740,6 +756,14 @@ def process_protect_stream_sample(
         "alerts_generated": len(alerts_generated),
         "alerts": alerts_generated,
         "is_simulation_mode": is_simulation_mode,
+        "stream_health": {
+            "status": latest_health.status if latest_health else "UNKNOWN",
+            "processed_frames": monitor.processed_frames,
+            "dropped_frames": monitor.dropped_frames,
+            "frozen_streak": monitor.frozen_streak,
+            "blackout_detected": monitor.blackout_detected,
+            "reconnect_count": monitor.reconnect_count,
+        },
     }
 
 
