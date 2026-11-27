@@ -95,7 +95,7 @@ services/
   events/                   candidate event reconstruction
   correlation/              cross-camera and cross-modal proposals
   evidence_graph/           schema, engine, analysis, appearance features, rendering
-  reconstruction/           question parsing and graph-based retrieval
+  reconstruction/           question parsing, graph retrieval, 3D spec / calibration / trajectories / Blender compile
   search/                   keyword search
   reports/                  ReportLab PDF dossier
 ui/
@@ -219,6 +219,68 @@ finding, then adjust brightness/contrast, local contrast, denoise, sharpen and e
 next to the unmodified original. Saved copies are PNG files with the source and copy SHA-256 and the exact
 operations, logged to the audit trail; the evidence video is only read.
 
+## 3D incident reconstruction (Incident reconstruction → Evidence 3D reconstruction)
+
+Builds an interactive 3D scene **only from stored evidence** and labels every element with one of
+four categories:
+
+| Category | Meaning in the scene |
+|---|---|
+| OBSERVED | the entity was detected in that camera at that moment; green evidence markers are the stored detections |
+| ESTIMATED | computed from a detection: floor position, tracked path, uncertainty disc, camera field of view |
+| INFERRED | a reasoned link (possibly the same object on two cameras), drawn as a raised dashed arc; the route is never drawn |
+| HYPOTHETICAL | investigator narratives and illustrative environment presets (the "Narrative & hybrid 3D" tab) |
+
+Pipeline: evidence → **reconstruction spec** (`services/reconstruction/scene_spec.py`, versioned JSON, the
+only input to Blender) → **Blender 5.3 headless** (`scripts/blender_compile_scene.py`) → GLB → **forensic
+viewer** (`ui/components_3d/forensic_viewer.py`, Three.js r128 bundled offline).
+
+* **Presence only when observed.** Each tracked sample is shown for its own sampling interval; samples more
+  than 2.5 s apart split the track and the avatar is hidden in between. Nothing is animated across a gap.
+* **Dense trajectories** (`services/reconstruction/trajectory.py`): evidence records are stored once per
+  sampled second, so the same detector and ByteTrack configuration are re-run over the hash-verified
+  original (through the gatekeeper) and the box is stored every few frames (≤ 10 Hz). A run is used only if it
+  reproduces the stored evidence (≥ 80 % of records: same track ID, IoU ≥ 0.5). On the CAM-01 recording it
+  reproduced 9 / 9 records and raised the samples from 25 to 117; static objects the tracker saw (couch,
+  chairs, plant) are placed as grey blocks at estimated positions with generic, labelled sizes.
+* **Calibration** (`services/reconstruction/calibration.py`): ≥ 4 floor points (pixels ↔ metres) give a
+  homography; positions become metric with an uncertainty radius (local metres-per-pixel × 6 px foot-point
+  error, plus the calibration RMS). Points are flagged `measured` or `assumed_reference`. Uncalibrated cameras
+  get a separate schematic floor (relative positions only) and say so.
+* **Avatars** are neutral mannequins (MPFB body, helper geometry, hair and textures removed): they show where
+  a person was, never what they looked like. Only standing and walking are depicted; the walk clip plays at
+  the rate the measured floor speed needs and heading follows the measured direction of travel. No door,
+  pick-up, carry or turn is synthesised.
+* **Multi-camera:** one zone per camera; recordings without verified start times are labelled *NOT
+  SYNCHRONISED* and keep their own clocks. Associations whose recordings are no longer in the case are
+  ignored and counted.
+* **Viewer:** orbit / pan / zoom, Blender camera viewpoints, follow, play / pause / seek / frame step,
+  0.25–4× speed, event list with previous / next, observed intervals under the scrubber, layer and category
+  toggles, click-to-inspect provenance from glTF extras, and the original keyframe (with its box) beside the
+  3D view, synchronised to the playhead.
+* **Caching:** a GLB is reused only when the spec hash and the compiler-script hash both match.
+  The legacy `compile_reconstruction_to_glb(recon_id, scene_type, events)` still works (via `spec_from_events`).
+
+Measured 27 Nov 2026 on the CAM-01 recording (4 tracks, 101 samples; AMD Ryzen 7 170 + RTX 3050 Laptop 4 GB, 16 GB RAM),
+`python -m evaluation.bench_reconstruction_3d d1b5c159282f`:
+
+| Quality | Avatars | Compile (wall) | Blender peak RAM | GLB | Triangles |
+|---|---|---|---|---|---|
+| draft | proxies only | 4.5 s | 261 MB | 0.26 MB | 1.2 k |
+| standard | ≤ 6 rigged, body LOD 50 % | 13.0 s | 403 MB | 3.5 MB | 84 k |
+| high | ≤ 12 rigged, full mesh | 14.1 s | 420 MB | 5.0 MB | 137 k |
+
+Stress test (CAM-01 tracks duplicated to 60 entities, 1,515 samples — load test, not evidence): 23.5 s in
+Blender, 6.5 MB GLB (the previous compiler timed out at 120 s on the real case's 114 entities). Viewer in
+headless Chrome on the RTX 3050 while playing: 143 fps (44 draw calls) for CAM-01, 138 fps (392 draw calls)
+for the stress scene. Khronos glTF Validator: 0 errors (16 `NODE_SKINNED_MESH_NON_ROOT` warnings, the
+standard Blender armature hierarchy). Captures: `outputs/evaluation/reconstruction_3d_captures/`.
+
+Limitations: CAM-01 has no site measurements, so it is shown on a schematic (non-metric) floor and the generic
+couch block overlaps the avatar beside it; ByteTrack re-identifies the same person under new IDs after
+occlusion, and these tracks are not merged automatically; only stand / walk poses exist (a crouching person is
+shown standing); headless Chrome frame rates are capped near the display rate, so they show headroom, not a limit.
+
 ## Database and migration
 
 Existing case databases upgrade automatically on first start. The migrations are additive:
@@ -231,6 +293,8 @@ Existing case databases upgrade automatically on first start. The migrations are
 * v5 merges duplicate detections left by earlier re-runs (a timestamped backup is written to `database/backups/` first).
 * v6–v13 add the TRACE-AI 2.0 forensics pages and the FIND / PROTECT workspaces.
 * v14 adds the Digital Forensics Core tables (examinations, per-test results, timestamped findings).
+* v15–v16 add image forensics, hybrid 3D sessions, the evidence gatekeeper and durable jobs.
+* v17 adds `camera_calibration` (ground-plane homographies); v18 adds `trajectory_runs` and `track_points` (dense tracker output).
 
 Back up `database/` and `outputs/*.db` before upgrading if the case matters.
 

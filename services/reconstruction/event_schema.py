@@ -3,7 +3,7 @@
 Every reconstructed 3D event carries:
 - Spatial coordinates (origin + destination)
 - Source provenance (CCTV | TEXT_NARRATIVE | VOICE_NARRATIVE | HYBRID)
-- Epistemic status (OBSERVED | INFERRED | HYPOTHETICAL)
+- Epistemic status (OBSERVED | ESTIMATED | INFERRED | HYPOTHETICAL)
 - Explicit uncertainty and conflict annotations
 - Investigator review state
 """
@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
 EPISTEMIC_OBSERVED = "OBSERVED"         # Directly supported by CCTV/audio evidence
+EPISTEMIC_ESTIMATED = "ESTIMATED"       # Computed from a detection (floor position, path between samples)
 EPISTEMIC_INFERRED = "INFERRED"         # Derived from evidence (e.g. cross-camera gap)
 EPISTEMIC_HYPOTHETICAL = "HYPOTHETICAL" # Investigator narrative or scenario exploration
 

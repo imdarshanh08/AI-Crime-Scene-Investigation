@@ -181,6 +181,7 @@ def render_detroit_3d_viewer(
       <div class="hud-title">TRACE-AI // BLENDER-DRIVEN 3D VIEWER (PURE GLB PLAYBACK)</div>
       <div class="legend">
         <span><i class="dot" style="background:#38bdf8;"></i>OBSERVED</span>
+        <span><i class="dot" style="background:#3b82f6;"></i>ESTIMATED</span>
         <span><i class="dot" style="background:#f59e0b;"></i>INFERRED</span>
         <span><i class="dot" style="background:#a855f7;"></i>HYPOTHETICAL</span>
         <span><i class="dot" style="background:#ef4444;"></i>CONFLICT</span>
@@ -239,6 +240,7 @@ const initialSelectedId = DATA.selected_event_id || "";
 
 const EPI_COLORS = {{
   OBSERVED: 0x38bdf8,
+  ESTIMATED: 0x3b82f6,
   INFERRED: 0xf59e0b,
   HYPOTHETICAL: 0xa855f7,
   CONFLICT: 0xef4444
@@ -361,7 +363,7 @@ function showInspector(ev) {{
   const box = document.getElementById("insp-body");
   if (!ev) return;
   const col = ev.conflict_group ? "#ef4444" : (
-    ev.epistemic_status === "OBSERVED" ? "#38bdf8" : (ev.epistemic_status === "INFERRED" ? "#f59e0b" : "#a855f7")
+    ev.epistemic_status === "OBSERVED" ? "#38bdf8" : (ev.epistemic_status === "ESTIMATED" ? "#3b82f6" : (ev.epistemic_status === "INFERRED" ? "#f59e0b" : "#a855f7"))
   );
   box.innerHTML = `
     <div style="margin-bottom:4px;">
@@ -576,4 +578,9 @@ window.addEventListener("resize", () => {{
 </body>
 </html>"""
 
-    components.html(html_code, height=height + 8, scrolling=False)
+    import streamlit as st
+
+    if hasattr(st, "iframe"):
+        st.iframe(html_code, height=height + 8)
+    else:
+        components.html(html_code, height=height + 8, scrolling=False)

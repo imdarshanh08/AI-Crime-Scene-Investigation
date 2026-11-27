@@ -12,6 +12,7 @@ from ui.views.association_view import render_association_review
 from ui.views.cross_camera_view import render_cross_camera_linking
 from ui.views.cross_modal_view import render_cross_modal_correlation
 from ui.views.hybrid_3d_view import render_hybrid_3d_reconstruction
+from ui.views.reconstruction_3d_view import render_evidence_reconstruction
 from ui.views.sighting_comparison_view import render_sighting_comparison
 
 EXAMPLES = [
@@ -135,14 +136,17 @@ def render():
         eyebrow="Analysis",
     )
     eg = get_evidence_graph()
-    t_3d, t_ask, t_seq, t_cam, t_modal, t_cmp = st.tabs([
-        "Hybrid 3D Reconstruction",
+    t_ev3d, t_3d, t_ask, t_seq, t_cam, t_modal, t_cmp = st.tabs([
+        "Evidence 3D reconstruction",
+        "Narrative & hybrid 3D",
         "Ask the evidence",
         "Entity sequence",
         "Cross-camera links",
         "Cross-modal links",
         "Compare sightings",
     ])
+    with t_ev3d:
+        render_evidence_reconstruction()
     with t_3d:
         render_hybrid_3d_reconstruction()
     with t_ask:

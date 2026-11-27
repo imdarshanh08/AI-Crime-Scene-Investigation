@@ -1097,6 +1097,70 @@ def _migration_16_gatekeeper_and_durable_jobs(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _migration_17_camera_calibration(conn: sqlite3.Connection) -> None:
+    """Investigator-entered camera ground-plane calibration for 3D reconstruction.
+
+    image_points (pixels) and floor_points (metres) are corresponding points on the
+    floor; the homography maps a person's foot point in the image to floor metres.
+    """
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS camera_calibration (
+            camera_id TEXT PRIMARY KEY,
+            source_id TEXT DEFAULT '',
+            image_width INTEGER,
+            image_height INTEGER,
+            image_points_json TEXT NOT NULL,
+            floor_points_json TEXT NOT NULL,
+            homography_json TEXT NOT NULL,
+            reprojection_rms_m REAL,
+            camera_position_json TEXT DEFAULT '',
+            method TEXT NOT NULL DEFAULT 'manual_4pt',
+            notes TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+
+
+def _migration_18_track_points(conn: sqlite3.Connection) -> None:
+    """Dense per-frame tracker output used for 3D trajectories.
+
+    Observations stay the evidence records (one per sampled frame, with keyframes);
+    track_points are the tracker's positions on the frames in between, produced by
+    re-running the same detector and tracker over the hash-verified original video.
+    """
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS trajectory_runs (
+            run_id TEXT PRIMARY KEY,
+            source_id TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL,
+            model TEXT NOT NULL,
+            tracker TEXT NOT NULL,
+            conf_threshold REAL NOT NULL,
+            fps REAL,
+            frame_stride INTEGER NOT NULL,
+            frames_processed INTEGER,
+            points INTEGER,
+            evidence_match_rate REAL,
+            evidence_checked INTEGER,
+            elapsed_s REAL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS track_points (
+            run_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            frame_idx INTEGER NOT NULL,
+            timestamp_seconds REAL NOT NULL,
+            track_id TEXT NOT NULL,
+            object_class TEXT NOT NULL,
+            confidence REAL,
+            x1 REAL, y1 REAL, x2 REAL, y2 REAL,
+            PRIMARY KEY (run_id, frame_idx, track_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_track_points_source ON track_points(source_id, track_id, frame_idx);
+    """)
+
+
 MIGRATIONS = [
     (2, "Source metadata: recorded_start, location, processing status; import camera anchors", _migration_2_source_metadata),
     (3, "Relationship and review-status indexes", _migration_3_relationship_indexes),
@@ -1114,6 +1178,8 @@ MIGRATIONS = [
     (14, "Digital Forensics Core: examinations, per-test results, timestamped findings", _migration_14_forensic_core),
     (15, "Digital Forensics 2.0 Image Forensics & Hybrid 3D Incident Reconstruction", _migration_15_image_forensics_and_hybrid_3d),
     (16, "Evidence Gatekeeper lifecycle, durable jobs, decisions & chain of custody", _migration_16_gatekeeper_and_durable_jobs),
+    (17, "Camera ground-plane calibration for 3D reconstruction", _migration_17_camera_calibration),
+    (18, "Dense tracker trajectories (track_points) for 3D reconstruction", _migration_18_track_points),
 ]
 
 

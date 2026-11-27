@@ -30,6 +30,16 @@ from services.media.intake import register_upload
 from services.protect.protect_engine import get_live_monitor_registry, process_protect_stream_sample
 from storage import db_manager, forensic_store
 from ui.pages import evidence_graph, protect_workspace
+from tests.helpers import isolate_real_database, restore_real_database
+
+
+def setUpModule():
+    # These tests create cases, uploads and reviews; run them on a copy of the case database.
+    isolate_real_database()
+
+
+def tearDownModule():
+    restore_real_database()
 
 
 class _Upload(io.BytesIO):

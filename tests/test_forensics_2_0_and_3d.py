@@ -29,6 +29,16 @@ from services.reconstruction.narrative_parser import parse_narrative_to_events
 from services.reconstruction.scene_builder import SCENE_TYPES, build_scene_config
 from services.reconstruction.voice_input import save_and_transcribe_voice_narrative
 from storage import db_manager
+from tests.helpers import isolate_real_database, restore_real_database
+
+
+def setUpModule():
+    # test_07 registers uploads and saves detections; run on a copy so the real case is never modified.
+    isolate_real_database()
+
+
+def tearDownModule():
+    restore_real_database()
 
 
 class TestForensics20AndHybrid3D(unittest.TestCase):

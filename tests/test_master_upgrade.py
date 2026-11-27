@@ -45,6 +45,16 @@ from services.media.intake import register_upload
 from services.protect.live_monitor import BoundedCameraMonitor, MultiCameraMonitorRegistry, finalize_segment_with_hash
 from storage import db_manager
 from ui.components_graph.cytoscape_viewer import render_cytoscape_graph_html
+from tests.helpers import isolate_real_database, restore_real_database
+
+
+def setUpModule():
+    # These tests create cases, uploads, jobs and audit entries; run them on a copy of the case database.
+    isolate_real_database()
+
+
+def tearDownModule():
+    restore_real_database()
 
 
 class _FakeUpload(io.BytesIO):
