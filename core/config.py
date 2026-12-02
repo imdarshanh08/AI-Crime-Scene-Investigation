@@ -21,8 +21,8 @@ os.environ.setdefault("YOLO_CONFIG_DIR", str(ULTRALYTICS_CONFIG_DIR))
 # ---------------------------------------------------------------------------
 # Storage layout (unchanged from earlier versions so existing cases keep working)
 # ---------------------------------------------------------------------------
-UPLOAD_DIR = ROOT / "uploads"
-OUTPUT_DIR = ROOT / "outputs"
+UPLOAD_DIR = Path(os.environ.get("TRACE_AI_UPLOAD_DIR") or (ROOT / "uploads"))
+OUTPUT_DIR = Path(os.environ.get("TRACE_AI_OUTPUT_DIR") or (ROOT / "outputs"))
 EVIDENCE_FRAMES_DIR = OUTPUT_DIR / "evidence_frames"
 ANNOTATED_VIDEOS_DIR = OUTPUT_DIR / "annotated_videos"
 PHOTO_EVIDENCE_DIR = OUTPUT_DIR / "photo_evidence"
@@ -46,13 +46,26 @@ PROTECT_CLIPS_DIR = PROTECT_DIR / "clips"
 PROTECT_AUDIO_DIR = PROTECT_DIR / "audio"
 PROTECT_SIMULATION_UPLOADS_DIR = PROTECT_DIR / "sim_uploads"
 ARCHIVE_DIR = ROOT / "archived_videos"
-DATABASE_DIR = ROOT / "database"
+DATABASE_DIR = Path(os.environ.get("TRACE_AI_DATABASE_DIR") or (ROOT / "database"))
 LOG_DIR = OUTPUT_DIR / "logs"
 
-MASTER_DB_PATH = DATABASE_DIR / "investigation_master.db"
-EVENTS_DB_PATH = OUTPUT_DIR / "event_reconstruction.db"
-CROSS_CAMERA_DB_PATH = OUTPUT_DIR / "cross_camera_links.db"
-CROSS_MODAL_DB_PATH = OUTPUT_DIR / "evidence_graph_relationships.db"
+MASTER_DB_PATH = Path(os.environ.get("TRACE_AI_MASTER_DB") or (DATABASE_DIR / "investigation_master.db"))
+EVENTS_DB_PATH = Path(os.environ.get("TRACE_AI_EVENTS_DB") or (OUTPUT_DIR / "event_reconstruction.db"))
+CROSS_CAMERA_DB_PATH = Path(os.environ.get("TRACE_AI_CROSS_CAMERA_DB") or (OUTPUT_DIR / "cross_camera_links.db"))
+CROSS_MODAL_DB_PATH = Path(os.environ.get("TRACE_AI_CROSS_MODAL_DB") or (OUTPUT_DIR / "evidence_graph_relationships.db"))
+
+def ensure_directories() -> None:
+    """Create configured workspace directories on disk."""
+    for _d in (
+        UPLOAD_DIR, OUTPUT_DIR, EVIDENCE_FRAMES_DIR, ANNOTATED_VIDEOS_DIR, PHOTO_EVIDENCE_DIR,
+        AUDIO_EVIDENCE_DIR, REPORTS_DIR, GRAPHS_DIR, AUTHENTICITY_DIR, ACOUSTIC_DIR,
+        ENHANCED_MEDIA_DIR, DOCUMENTS_DIR, HYPOTHESIS_DIR, COVERAGE_DIR,
+        FIND_DIR, FIND_CROPS_DIR, FIND_HOME_DIR, FIND_SHOP_DIR, FIND_REF_IMAGES_DIR,
+        PROTECT_DIR, PROTECT_SNAPSHOTS_DIR, PROTECT_CLIPS_DIR, PROTECT_AUDIO_DIR, PROTECT_SIMULATION_UPLOADS_DIR,
+        DATABASE_DIR, LOG_DIR,
+    ):
+        _d.mkdir(parents=True, exist_ok=True)
+
 
 ALL_DIRS = [
     UPLOAD_DIR, OUTPUT_DIR, EVIDENCE_FRAMES_DIR, ANNOTATED_VIDEOS_DIR, PHOTO_EVIDENCE_DIR,
@@ -62,8 +75,8 @@ ALL_DIRS = [
     PROTECT_DIR, PROTECT_SNAPSHOTS_DIR, PROTECT_CLIPS_DIR, PROTECT_AUDIO_DIR, PROTECT_SIMULATION_UPLOADS_DIR,
     DATABASE_DIR, LOG_DIR,
 ]
-for _d in ALL_DIRS:
-    _d.mkdir(parents=True, exist_ok=True)
+if os.environ.get("TRACE_AI_SKIP_IMPORT_MKDIR") != "1":
+    ensure_directories()
 
 # ---------------------------------------------------------------------------
 # Review workflow
@@ -100,10 +113,11 @@ def get_logger(name: str) -> logging.Logger:
     if not root_logger.handlers:
         root_logger.setLevel(os.environ.get("CRIME_AI_LOG_LEVEL", "INFO"))
         fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
-        file_handler = logging.FileHandler(LOG_DIR / "app.log", encoding="utf-8")
-        file_handler.setFormatter(fmt)
+        if os.environ.get("TRACE_AI_SKIP_IMPORT_MKDIR") != "1":
+            file_handler = logging.FileHandler(LOG_DIR / "app.log", encoding="utf-8")
+            file_handler.setFormatter(fmt)
+            root_logger.addHandler(file_handler)
         stream_handler = logging.StreamHandler()
         stream_handler.setFormatter(fmt)
-        root_logger.addHandler(file_handler)
         root_logger.addHandler(stream_handler)
     return root_logger.getChild(name)

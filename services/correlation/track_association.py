@@ -108,8 +108,11 @@ def _select_rows(g: pd.DataFrame, k: int) -> pd.DataFrame:
 
 
 def compute_track_embeddings(backbone: str = reid.DEFAULT_BACKBONE, recompute: bool = False,
-                             progress=None) -> Dict[str, int]:
-    obs = db_manager.get_all_observations_df(modality="CCTV")
+                             progress=None, investigation_id: Optional[str] = None) -> Dict[str, int]:
+    obs = db_manager.get_all_observations_df(modality="CCTV", investigation_id=investigation_id)
+    scope = None
+    if investigation_id:
+        scope = {s["source_id"] for s in db_manager.get_sources_for_case(investigation_id, exclude_test=False)}
     if obs.empty:
         return {"tracks": 0, "embedded": 0, "skipped": 0}
     obs = obs[obs["Track ID"].map(_is_tracked)]
@@ -117,7 +120,7 @@ def compute_track_embeddings(backbone: str = reid.DEFAULT_BACKBONE, recompute: b
     with db_manager.get_db_connection() as conn:
         # Drop embeddings of tracks that no longer exist (re-runs, merged duplicates, deletions).
         for r in conn.execute("SELECT source_id, track_id FROM track_embeddings").fetchall():
-            if (r["source_id"], r["track_id"]) not in live:
+            if (r["source_id"], r["track_id"]) not in live and (scope is None or r["source_id"] in scope):
                 conn.execute("DELETE FROM track_embeddings WHERE source_id = ? AND track_id = ?",
                              (r["source_id"], r["track_id"]))
         done = {(r["source_id"], r["track_id"]) for r in conn.execute(
@@ -161,23 +164,65 @@ def load_embeddings(backbone: str = reid.DEFAULT_BACKBONE) -> Dict[Tuple[str, st
 # ---------------------------------------------------------------------------
 # Transit constraints
 # ---------------------------------------------------------------------------
-def get_transitions() -> pd.DataFrame:
+def get_transitions(investigation_id: Optional[str] = None) -> pd.DataFrame:
+    """Investigation-scoped camera transit windows (fails closed without investigation_id)."""
+    cols = ["camera_a", "camera_b", "min_seconds", "max_seconds", "overlapping_views", "notes", "updated_at"]
+    cid = str(investigation_id or "").strip()
+    if not cid:
+        return pd.DataFrame(columns=cols)
     with db_manager.get_db_connection() as conn:
-        return pd.read_sql_query("SELECT * FROM camera_transitions ORDER BY camera_a, camera_b", conn)
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_camera_transitions'"
+        ).fetchone()
+        if not has_tbl:
+            return pd.DataFrame(columns=cols)
+        return pd.read_sql_query(
+            "SELECT camera_a, camera_b, min_seconds, max_seconds, overlapping_views, notes, updated_at "
+            "FROM case_camera_transitions WHERE investigation_id = ? ORDER BY camera_a, camera_b",
+            conn,
+            params=(cid,),
+        )
 
 
-def save_transition(camera_a: str, camera_b: str, min_s: float, max_s: float, overlapping: bool, notes: str = "") -> None:
-    a, b = sorted([camera_a, camera_b])
+def save_transition(
+    camera_a: str,
+    camera_b: str,
+    min_s: float,
+    max_s: float,
+    overlapping: bool,
+    notes: str = "",
+    *,
+    investigation_id: Optional[str] = None,
+) -> None:
+    cid = str(investigation_id or "").strip()
+    if not cid:
+        raise ValueError("Investigation ID is required to save camera transit windows.")
+    if camera_a == camera_b:
+        raise ValueError("Choose two different cameras.")
     if max_s < min_s:
         raise ValueError("Maximum transit time must be >= minimum.")
+    db_manager.assert_camera_in_case(camera_a, cid)
+    db_manager.assert_camera_in_case(camera_b, cid)
+    a, b = sorted([camera_a, camera_b])
+    now = _now()
     with db_manager.get_db_connection() as conn:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='case_camera_transitions'"
+        ).fetchone()
+        if not has_tbl:
+            raise RuntimeError("Migration 20 (case_camera_transitions) is not applied; cannot write transitions.")
         conn.execute("""
-            INSERT INTO camera_transitions (camera_a, camera_b, min_seconds, max_seconds, overlapping_views, notes)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(camera_a, camera_b) DO UPDATE SET min_seconds = excluded.min_seconds,
-                max_seconds = excluded.max_seconds, overlapping_views = excluded.overlapping_views, notes = excluded.notes
-        """, (a, b, float(min_s), float(max_s), int(overlapping), notes))
-    db_manager.log_investigator_action("Camera transit window set", "CameraPair", f"{a}<->{b}",
+            INSERT INTO case_camera_transitions (
+                investigation_id, camera_a, camera_b, min_seconds, max_seconds, overlapping_views, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(investigation_id, camera_a, camera_b) DO UPDATE SET
+                min_seconds = excluded.min_seconds,
+                max_seconds = excluded.max_seconds,
+                overlapping_views = excluded.overlapping_views,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at
+        """, (cid, a, b, float(min_s), float(max_s), int(overlapping), notes, now))
+    db_manager.log_investigator_action("Camera transit window set", "CameraPair", f"{cid}:{a}<->{b}",
                                        f"{min_s}-{max_s}s, overlapping views={overlapping}")
 
 
@@ -197,18 +242,23 @@ def _timing(tb: Timebase, a: Dict, b: Dict, window: Dict) -> Dict[str, Any]:
                 "text": "timing not comparable (a recording lacks a verified start time)"}
     order, secs, basis = cmp
     if order == "overlaps":
-        ok = bool(window["overlapping_views"])
+        ok = bool(window["overlapping_views"]) if window.get("configured", True) else None
         text = (f"seen simultaneously for {secs:.1f}s ({basis}); "
                 + ("these cameras are marked as overlapping views" if ok else
+                   "unconfigured camera-pair overlap (unverified)" if not window.get("configured", True) else
                    "only possible if the fields of view overlap (not configured)"))
-        return {"order": order, "gap": -secs, "basis": basis, "ok": ok, "text": text}
+        return {"order": order, "gap": -secs, "basis": basis, "ok": ok, "configured": bool(window.get("configured", True)), "text": text}
+    if not window.get("configured", True):
+        first, second = ("A", "B") if order == "a_before_b" else ("B", "A")
+        text = (f"{second} appears {secs:.1f}s after {first} leaves ({basis}); "
+                "no configured camera-pair transit window (unverified)")
+        return {"order": order, "gap": secs, "basis": basis, "ok": None, "configured": False, "text": text}
     ok = window["min_seconds"] <= secs <= window["max_seconds"]
     first, second = ("A", "B") if order == "a_before_b" else ("B", "A")
-    text = (f"{second} appears {secs:.1f}s after {first} leaves ({basis}); transit window "
+    text = (f"{second} appears {secs:.1f}s after {first} leaves ({basis}); configured transit window "
             f"{window['min_seconds']:.0f}-{window['max_seconds']:.0f}s "
-            + ("satisfied" if ok else "violated")
-            + ("" if window.get("configured", True) else " (default window)"))
-    return {"order": order, "gap": secs, "basis": basis, "ok": ok, "text": text}
+            + ("satisfied" if ok else "violated"))
+    return {"order": order, "gap": secs, "basis": basis, "ok": ok, "configured": True, "text": text}
 
 
 def _band(sim: float, cls: str, timing: Dict) -> Optional[str]:
@@ -247,17 +297,24 @@ def _colour_similarity(a: Dict, b: Dict, obs_by_id: Dict[str, Dict]) -> Optional
     return float(reid.bhattacharyya_similarity(reid.hs_histograms([ca]), reid.hs_histograms([cb]))[0, 0])
 
 
-def generate_associations(backbone: str = reid.DEFAULT_BACKBONE, progress=None) -> Dict[str, int]:
-    """Embed tracks, score all candidate pairs and upsert proposals. Keeps human decisions."""
-    stats = compute_track_embeddings(backbone, progress=progress)
-    sources = db_manager.get_all_sources()
+def generate_associations(backbone: str = reid.DEFAULT_BACKBONE, progress=None, *,
+                          investigation_id: str) -> Dict[str, int]:
+    """Embed tracks, score candidate pairs within one investigation and upsert proposals.
+
+    Keeps human decisions, and never creates or removes a proposal outside the investigation.
+    """
+    if not investigation_id or not db_manager.get_investigation(investigation_id):
+        raise ValueError("Select an investigation before looking for associations.")
+    stats = compute_track_embeddings(backbone, progress=progress, investigation_id=investigation_id)
+    sources = db_manager.get_sources_for_case(investigation_id, exclude_test=False)
+    case_sources = {s["source_id"] for s in sources}
     tb = Timebase.from_sources(sources)
-    obs = db_manager.get_all_observations_df(modality="CCTV")
+    obs = db_manager.get_all_observations_df(modality="CCTV", investigation_id=investigation_id)
     tracks = tracks_table(obs)
     if tracks.empty:
         return {**stats, "pairs": 0, "proposals": 0}
     transitions = {(r["camera_a"], r["camera_b"]): {**r, "configured": True}
-                   for r in get_transitions().to_dict("records")}
+                   for r in get_transitions(investigation_id=investigation_id).to_dict("records")}
     obs_by_id = {r["Observation ID"]: r for r in obs.to_dict("records")}
     scored = score_pairs(tracks, load_embeddings(backbone), tb, transitions)
     proposals = 0
@@ -301,11 +358,12 @@ def generate_associations(backbone: str = reid.DEFAULT_BACKBONE, progress=None) 
             proposals += 1
         # Pending proposals that no longer qualify are withdrawn; reviewed ones are kept as records.
         existing = [r["association_id"] for r in conn.execute(
-            "SELECT association_id FROM track_associations WHERE review_status = 'Pending'").fetchall()]
+            "SELECT association_id, source_a, source_b FROM track_associations WHERE review_status = 'Pending'"
+        ).fetchall() if r["source_a"] in case_sources and r["source_b"] in case_sources]
         stale = [x for x in existing if x not in keep_ids]
         if stale:
             conn.execute(f"DELETE FROM track_associations WHERE association_id IN ({','.join('?' * len(stale))})", stale)
-    db_manager.log_investigator_action("Generated cross-camera associations", "TrackAssociation", "ALL",
+    db_manager.log_investigator_action("Generated cross-camera associations", "TrackAssociation", investigation_id,
                                        f"{proposals} proposal(s) from {len(scored)} candidate pair(s), backbone {backbone}")
     return {**stats, "pairs": len(scored), "proposals": proposals}
 
@@ -315,14 +373,23 @@ def get_associations() -> pd.DataFrame:
         return pd.read_sql_query("SELECT * FROM track_associations ORDER BY appearance_similarity DESC", conn)
 
 
-def review_association(association_id: str, status: str, notes: str = "") -> None:
+def review_association(association_id: str, status: str, notes: str = "",
+                       investigation_id: Optional[str] = None) -> None:
     if status not in db_manager.REVIEW_STATUSES:
         raise ValueError(f"Invalid status {status}")
     with db_manager.get_db_connection() as conn:
-        row = conn.execute("SELECT review_status FROM track_associations WHERE association_id = ?",
+        row = conn.execute("SELECT review_status, source_a, source_b FROM track_associations WHERE association_id = ?",
                            (association_id,)).fetchone()
         if row is None:
             raise ValueError("Association not found")
+    ends = (row["source_a"], row["source_b"])
+    if status == "Approved" and db_manager.records_span_cases(*ends):
+        raise ValueError("A link between two different investigations cannot be approved.")
+    if investigation_id is not None:
+        owners = db_manager.get_record_cases(ends)
+        if any(owners.get(str(end)) != {investigation_id} for end in ends):
+            raise ValueError("That association does not belong to the selected investigation.")
+    with db_manager.get_db_connection() as conn:
         conn.execute("UPDATE track_associations SET review_status = ?, reviewer_notes = ?, reviewed_at = ? "
                      "WHERE association_id = ?", (status, notes, _now(), association_id))
     db_manager.log_investigator_action(f"Association review: {row['review_status']} -> {status}",
@@ -338,7 +405,14 @@ def method_pairs(scored: List[Dict], method: str, obs_by_id: Optional[Dict] = No
     for p in scored:
         a, b, t = p["a"], p["b"], p["timing"]
         if method == "time_class":         # the earlier rule: same class + timing within window
-            hit = t["ok"] is True
+            if t.get("configured", True):
+                hit = t["ok"] is True
+            else:
+                hit = (
+                    t["order"] not in ("unknown", "overlaps")
+                    and t["gap"] is not None
+                    and 0.0 <= t["gap"] <= CROSS_CAMERA_MAX_GAP_S
+                )
         elif method == "colour":
             c = _colour_similarity(a, b, obs_by_id or {})
             hit = c is not None and c >= COLOUR_BASELINE_THRESHOLD and t["ok"] is not False

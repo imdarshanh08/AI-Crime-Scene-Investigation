@@ -117,8 +117,10 @@ def extract_forensic_entities(text: str) -> Dict[str, List[str]]:
     phone_pat = r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}"
     entities["phone_numbers"].extend(re.findall(phone_pat, text))
 
-    # ID & Authorization Codes
-    id_pat = r"\b(?:ID|REF|INV|AUTH|TXN|NO|POLICE)[-#:]?\s?[A-Z0-9]{4,16}\b"
+    # ID & Authorization Codes. The prefix must be followed by a separator (or a digit) and the code
+    # must contain a digit: matched case-insensitively, the old pattern read ordinary words such as
+    # "Nothing", "nobody" or "Identify" as codes (No+thing, ID+entify). All-letter codes are not found.
+    id_pat = r"\b(?:ID|REF|INV|AUTH|TXN|NO|POLICE)(?:\s?[-#:]\s?|\s|(?=\d))(?=[A-Z0-9]*\d)[A-Z0-9]{4,16}\b"
     entities["identification_codes"].extend(re.findall(id_pat, text, re.IGNORECASE))
 
     # Deduplicate while preserving order
@@ -146,9 +148,25 @@ def process_document_artifact(
     image_path: str,
     source_id: str,
     ocr_text_override: Optional[str] = None,
-    investigation_id: str = "INV-2026-HQ-0941",
+    investigation_id: str = "",
 ) -> Dict[str, Any]:
-    """Execute complete digital artifact extraction and register in SQLite."""
+    """Execute complete digital artifact extraction and register in SQLite.
+
+    The artifact is filed under ``investigation_id``, which must exist and own ``source_id``.
+    """
+    from storage.db_manager import get_investigation, get_source_by_id
+
+    investigation_id = (investigation_id or "").strip()
+    if not investigation_id or not get_investigation(investigation_id):
+        raise ValueError("Select an existing investigation before processing a document artifact.")
+    source = get_source_by_id(source_id) if source_id else None
+    if not source or source.get("investigation_id") != investigation_id:
+        raise ValueError("The document must come from evidence registered in the selected investigation.")
+    from services.gatekeeper import authorize_operation
+
+    decision = authorize_operation(source_id, "DOCUMENT_EXAMINATION", case_id=investigation_id)
+    if not decision.allowed:            # quarantined, mismatched or missing evidence is not examined
+        raise PermissionError(f"Gatekeeper blocked DOCUMENT_EXAMINATION: {decision.reason}")
     p = Path(image_path)
     if not p.exists():
         raise FileNotFoundError(f"Document artifact image not found: {image_path}")
@@ -161,8 +179,14 @@ def process_document_artifact(
     exif_meta["text_regions_detected"] = len(boxes)
 
     # 3. Text Extraction: Use provided override or synthesize structural descriptor
+    from services.forensics import ocr_engine
+
+    ocr = None
     if ocr_text_override:
         extracted_text = ocr_text_override.strip()
+    elif ocr_engine.available():      # optional offline OCR (installed only with the owner's approval)
+        ocr = ocr_engine.recognise(str(p))
+        extracted_text = ocr["text"] or f"DOCUMENT ARTIFACT [{p.name}]: OCR found no text."
     else:
         # Generate structured descriptive transcript from image name and regions
         extracted_text = f"DOCUMENT ARTIFACT [{p.name}]: {len(boxes)} text lines segmented. Captured on {exif_meta.get('DateTime', 'Unknown Date')}."
@@ -182,8 +206,15 @@ def process_document_artifact(
         extracted_text=extracted_text,
         entity_type=doc_type,
         entities_json=json.dumps(entities),
-        metadata_json=json.dumps(exif_meta),
-        confidence=0.88,
+        # No OCR model runs: the text is typed by the investigator or is a segmentation summary,
+        # so there is no confidence to report. The column requires a number; 0.0 is stored and
+        # marked not applicable in the metadata.
+        metadata_json=json.dumps({**exif_meta, "confidence_status": "NOT_APPLICABLE" if ocr is None else "MODEL_SCORE",
+                                  "text_origin": ("investigator_transcription" if ocr_text_override else
+                                                  f"ocr:{ocr['method']} {ocr['version']}" if ocr else "segmentation_summary"),
+                                  "ocr_lines": ocr["lines"] if ocr else [],
+                                  "ocr_status": ocr_engine.status()}),
+        confidence=0.0,
         investigation_id=investigation_id,
     )
 

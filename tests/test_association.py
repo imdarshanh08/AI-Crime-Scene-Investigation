@@ -10,7 +10,7 @@ from evaluation import metrics as M
 from services.correlation import track_association as TA
 
 TB = Timebase({"s1": datetime(2026, 1, 1, 10, 0, 0), "s2": datetime(2026, 1, 1, 10, 1, 0)})
-DEFAULT = {"min_seconds": 0.0, "max_seconds": 120.0, "overlapping_views": 0, "configured": False}
+DEFAULT = {"min_seconds": 0.0, "max_seconds": 120.0, "overlapping_views": 0, "configured": True}
 
 
 def trk(src, tid, cam, t0, t1, cls="person"):
@@ -32,6 +32,13 @@ class TimingTests(unittest.TestCase):
         a, b = trk("s1", "a", "C1", 50, 70), trk("s2", "b", "C2", 0, 5)  # b = 10:01:00-10:01:05
         self.assertFalse(TA._timing(TB, a, b, DEFAULT)["ok"])
         self.assertTrue(TA._timing(TB, a, b, dict(DEFAULT, overlapping_views=1))["ok"])
+
+    def test_unconfigured_window_is_unverified(self):
+        unconf = dict(DEFAULT, configured=False)
+        t_seq = TA._timing(TB, trk("s1", "a", "C1", 10, 30), trk("s2", "b", "C2", 0, 5), unconf)
+        self.assertEqual((t_seq["order"], t_seq["ok"], t_seq["configured"]), ("a_before_b", None, False))
+        t_ov = TA._timing(TB, trk("s1", "a", "C1", 50, 70), trk("s2", "b", "C2", 0, 5), dict(unconf, overlapping_views=1))
+        self.assertEqual((t_ov["order"], t_ov["ok"], t_ov["configured"]), ("overlaps", None, False))
 
 
 class BandTests(unittest.TestCase):

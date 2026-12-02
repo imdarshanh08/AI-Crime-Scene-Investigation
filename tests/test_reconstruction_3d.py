@@ -102,7 +102,7 @@ class SpecTests(TempDatabaseCase):
         e = ents["SRC-A:CAM-A-T1-person"]
         self.assertEqual(len(e["samples"]), 5)                     # every record kept
         self.assertEqual(e["segments"], [[0, 2], [3, 4]])          # 6 s gap splits the track
-        self.assertEqual(e["presence"], "OBSERVED")
+        self.assertEqual(e["presence"], "ESTIMATED")
         self.assertEqual(e["position"], "ESTIMATED")
         self.assertTrue(all(p["obs_id"] for p in e["samples"]))
         self.assertIn("NOT SYNCHRONISED", spec["time_basis"])     # no verified start times
@@ -143,7 +143,7 @@ class SpecTests(TempDatabaseCase):
                 conn.execute("DELETE FROM trajectory_runs")
                 conn.execute("DELETE FROM track_points")
                 conn.execute("INSERT INTO trajectory_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                             ("TRJ-T", "SRC-B", "x", "m.pt", "bytetrack.yaml", 0.35, 25.0, 5, 50, 10, rate, 2, 1.0, db_manager._now()))
+                             ("TRJ-T", "SRC-B", "SRC-B" * 16, "m.pt", "bytetrack.yaml", 0.35, 25.0, 5, 50, 10, rate, 2, 1.0, db_manager._now()))
                 for f in range(25, 55, 5):
                     conn.execute("INSERT INTO track_points VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                                  ("TRJ-T", "SRC-B", f, f / 25.0, "CAM-B-T1-person", "person", 0.8, 380, 530, 420, 650))
@@ -243,7 +243,7 @@ class BlenderCompileTests(TempDatabaseCase):
         ent = [i for i, n in enumerate(nodes) if (n.get("extras") or {}).get("trace_type") == "entity"]
         self.assertEqual(len(ent), 1)
         ex = nodes[ent[0]]["extras"]
-        self.assertEqual(ex["epistemic"], "OBSERVED")
+        self.assertEqual(ex["epistemic"], "ESTIMATED")
         self.assertIn("NOT the person", ex["appearance"])
         ev_nodes = [n for n in nodes if (n.get("extras") or {}).get("trace_type") == "evidence"]
         self.assertEqual(len(ev_nodes), 5)
@@ -287,6 +287,34 @@ class BlenderCompileTests(TempDatabaseCase):
         ent = [n for n in g["nodes"] if (n.get("extras") or {}).get("trace_type") == "entity"]
         self.assertEqual(ent[0]["extras"]["epistemic"], "HYPOTHETICAL")
         self.assertTrue(any((n.get("extras") or {}).get("trace_type") == "environment" for n in g["nodes"]))
+
+    def test_narrative_continuity_floor_contact_and_props_compile(self):
+        from services.reconstruction.narrative_parser import parse_narrative_to_events
+        from services.reconstruction.scene_builder import build_scene_config
+
+        scene_cfg = build_scene_config("Room")
+        parsed = parse_narrative_to_events(
+            "A person entered through the rear door, walked to the table, picked up a bag and left through the main door.",
+            scene_cfg,
+        )
+        evs = parsed["events"]
+        self.assertEqual(len(evs), 4)
+        self.assertEqual(evs[0]["location"], "Rear Door")
+        self.assertEqual((evs[0]["dest_x"], evs[0]["dest_z"]), (-4.0, -4.0))
+        self.assertEqual(evs[2]["action"], "picks_up")
+        self.assertEqual(evs[2]["location"], "Table")
+        self.assertEqual((evs[2]["dest_x"], evs[2]["dest_z"]), (0.0, 0.85))
+        self.assertEqual(evs[3]["location"], "Main Door")
+
+        spec = SPEC.spec_from_events(evs, scene_type="Room", quality="standard")
+        spec["recon_id"] = "PHASE2-NARR-T"
+        self.assertTrue(spec.get("props"))
+        res = self.BSC.compile_spec(spec, force=True)
+        g, _ = _glb_json(res["glb"])
+        self.assertEqual(len(g["animations"]), 1)
+        meta = next(n for n in g["nodes"] if (n.get("extras") or {}).get("trace_type") == "meta")
+        self.assertIsNotNone(meta["extras"].get("walk_speed_mps"))
+        self.assertTrue(any(n["name"].startswith("VIEW_Overview") for n in g["nodes"]))
 
 
 class ViewerTests(unittest.TestCase):

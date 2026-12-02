@@ -5,11 +5,11 @@ from pathlib import Path
 
 import streamlit as st
 
-from services.events.event_reconstruction import get_reconstructed_events
 from services.reports import report_generator
 from storage import db_manager
+from ui import case_scope
 from ui.components import page_header
-from ui.state import get_evidence_graph
+from ui.state import active_investigation_id, get_evidence_graph
 
 
 def render():
@@ -20,14 +20,25 @@ def render():
         eyebrow="Reporting",
     )
 
+    active_case_id = active_investigation_id()
     col_rep_meta, col_rep_actions = st.columns([2, 1.5])
 
     with col_rep_meta:
-        rep_title = st.text_input("Case title", placeholder="e.g. Theft at North Gate, 6 Nov 2026", key="txt_rep_title")
-        rep_id = st.text_input("Case reference", placeholder="e.g. CR-2026-0142", key="txt_rep_id")
-        rep_officer = st.text_input("Lead investigator", placeholder="Name and unit", key="txt_rep_officer")
-        rep_notes = st.text_area("Investigator summary", placeholder="Your summary of the case (optional)",
-                                 key="txt_rep_notes")
+        # Each investigation has its own form: what was typed for one never fills in another.
+        rep_title = case_scope.case_draft(st.text_input, "Case title", active_case_id, "txt_rep_title",
+                                          placeholder="e.g. Theft at North Gate, 6 Nov 2026")
+        rep_id = case_scope.case_draft(st.text_input, "Case reference", active_case_id, "txt_rep_id",
+                                       placeholder="e.g. CR-2026-0142")
+        rep_officer = case_scope.case_draft(st.text_input, "Lead investigator", active_case_id, "txt_rep_officer",
+                                            placeholder="Name and unit")
+        rep_notes = case_scope.case_draft(st.text_area, "Investigator summary", active_case_id, "txt_rep_notes",
+                                          placeholder="Your summary of the case (optional)")
+
+    report_paths = st.session_state.setdefault("report_paths", {})
+    if active_case_id:
+        st.caption(f"Case Scope Active: `{active_case_id}`")
+    else:
+        st.warning("No active investigation selected. Select an investigation in Evidence Upload before generating a case-scoped report.")
 
     with col_rep_actions:
         st.subheader("Generate PDF")
@@ -35,66 +46,70 @@ def render():
                    if not v.strip()]
         if missing:
             st.caption("Required: " + ", ".join(missing) + ".")
-        if st.button("Generate PDF report", type="primary", key="btn_gen_pdf_report", disabled=bool(missing)):
+        if st.button("Generate PDF report", type="primary", key="btn_gen_pdf_report", disabled=bool(missing) or not active_case_id):
             with st.spinner("Compiling dossier and generating PDF with ReportLab..."):
-                sources = db_manager.get_all_sources()
-                all_obs = db_manager.get_all_observations_df()
-                events = get_reconstructed_events(active_only=True)
-                logs = db_manager.get_audit_logs(limit=None)
+                sources = case_scope.sources(active_case_id)
+                all_obs = case_scope.observations(active_case_id)
+                events = case_scope.events(active_case_id)
+                logs = case_scope.audit_trail(active_case_id)
 
                 try:
                     pdf_path = report_generator.generate_pdf_report(
                         case_title=rep_title,
-                        case_id=rep_id,
+                        case_id=active_case_id,
                         investigator_name=rep_officer,
                         sources=sources,
                         observations_df=all_obs,
                         events_df=events,
                         audit_logs_df=logs,
                         notes=rep_notes,
-                        evidence_graph=get_evidence_graph(),
+                        evidence_graph=get_evidence_graph(investigation_id=active_case_id),
+                        audit_scope_note=case_scope.AUDIT_SCOPE_NOTE,
+                        report_ref=rep_id,
                     )
                 except Exception as e:
                     st.error(f"Report generation failed: {e}")
                 else:
-                    st.session_state.last_report_path = pdf_path
+                    report_paths[active_case_id] = pdf_path
                     db_manager.log_investigator_action(
                         action="Generated PDF report",
                         entity_type="Report",
-                        entity_id=rep_id,
-                        details=Path(pdf_path).name
+                        entity_id=active_case_id,  # filed under the case, not the free-text reference
+                        details=f"{rep_id}: {Path(pdf_path).name}"
                     )
                     st.success("Report generated.")
 
-        if st.session_state.last_report_path and Path(st.session_state.last_report_path).is_file():
-            with open(st.session_state.last_report_path, "rb") as f_pdf:
+        case_pdf = report_paths.get(active_case_id, "") if active_case_id else ""
+        if case_scope.is_file(case_pdf):
+            with open(case_pdf, "rb") as f_pdf:
                 st.download_button(
                     "Download PDF report",
                     f_pdf.read(),
-                    file_name=Path(st.session_state.last_report_path).name,
+                    file_name=Path(case_pdf).name,
                     mime="application/pdf",
-                    key="btn_dl_final_pdf"
+                    key=f"btn_dl_final_pdf_{active_case_id}"
                 )
 
         st.divider()
         st.subheader("Data export")
-        all_obs = db_manager.get_all_observations_df()
+        all_obs = case_scope.observations(active_case_id)
         if not all_obs.empty:
             st.download_button(
-                "Export all observations (CSV)",
+                "Export this investigation's observations (CSV)",
                 all_obs.to_csv(index=False).encode("utf-8"),
-                file_name=f"observations_{rep_id or 'case'}.csv",
+                file_name=f"observations_{active_case_id}.csv",
                 mime="text/csv",
-                key="btn_dl_final_csv"
+                key=f"btn_dl_final_csv_{active_case_id}"
             )
+        else:
+            st.caption("No observations to export for the selected investigation.")
 
     st.divider()
     st.subheader("CCTV summaries included in the report")
     st.caption("AI-synthesized activity overview for each camera feed, included directly in Section 3 of the PDF report.")
 
-    sources = db_manager.get_all_sources()
-    all_obs = db_manager.get_all_observations_df()
-    summaries = report_generator.build_video_analytical_summaries(sources, all_obs)
+    summaries = report_generator.build_video_analytical_summaries(
+        case_scope.sources(active_case_id), case_scope.observations(active_case_id))
 
     if summaries:
         for vid in summaries:
@@ -119,7 +134,8 @@ def render():
                     """)
                 st.info(html.unescape(vid["narrative"].replace("<b>", "**").replace("</b>", "**").replace("<i>", "*").replace("</i>", "*")))
     else:
-        st.info("No CCTV video sources registered yet.")
+        st.info("No CCTV video sources registered in the selected investigation."
+                if active_case_id else "Select an investigation to see its CCTV summaries.")
 
 
 if __name__ == "__main__":

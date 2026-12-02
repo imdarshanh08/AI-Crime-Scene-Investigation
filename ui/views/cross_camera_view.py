@@ -5,6 +5,7 @@ import streamlit as st
 
 from datetime import datetime
 
+from ui import case_scope
 from services.correlation.cross_camera_linking import (
     DATE_FORMAT,
     REVIEW_STATUSES,
@@ -23,9 +24,11 @@ from services.correlation.cross_camera_linking import (
 # STREAMLIT INTERFACE
 # ============================================================
 
-def render_cross_camera_linking():
+def render_cross_camera_linking(case_id):
 
     initialise_database()
+
+    case_sources = case_scope.source_ids(case_id)
 
     st.subheader("Cross-camera link proposals")
 
@@ -40,7 +43,10 @@ def render_cross_camera_linking():
         "or assumed timestamps as actual recording times."
     )
 
-    events = get_reconstructed_events()
+    events = get_reconstructed_events(
+        authorized_source_ids=sorted(case_sources),
+        investigation_id=case_id,
+    ) if case_sources else None
 
     if events is None or events.empty:
 
@@ -72,12 +78,12 @@ def render_cross_camera_linking():
     selected_source = st.selectbox(
         "Select CCTV source",
         list(source_options.keys()),
-        key="cross_camera_source"
+        key=f"cross_camera_source_{case_id}"
     )
 
     source_id, source_name = source_options[selected_source]
 
-    anchors = get_anchors()
+    anchors = case_scope.rows_within(get_anchors(), ["source_id"], case_sources)
 
     existing = (
         anchors[
@@ -143,7 +149,7 @@ def render_cross_camera_linking():
 
     st.markdown("**Registered camera time anchors**")
 
-    anchors = get_anchors()
+    anchors = case_scope.rows_within(get_anchors(), ["source_id"], case_sources)
 
     if anchors.empty:
 
@@ -200,7 +206,7 @@ def render_cross_camera_linking():
             "Comparing events across camera sources..."
         ):
 
-            count = generate_cross_camera_links(max_gap)
+            count = generate_cross_camera_links(max_gap, investigation_id=case_id)
 
         st.success(
             f"Cross-camera comparison completed. "
@@ -217,7 +223,9 @@ def render_cross_camera_linking():
 
     st.subheader("3. Cross-camera link dashboard")
 
-    links = get_links()
+    links = case_scope.rows_within(
+        get_links(authorized_source_ids=sorted(case_sources), investigation_id=case_id), ["event_a", "event_b"], set(events["event_id"].astype(str))
+    )
 
     if links.empty:
 
@@ -288,7 +296,7 @@ def render_cross_camera_linking():
     selected_label = st.selectbox(
         "Select a proposed link",
         list(link_options.keys()),
-        key="selected_cross_camera_link"
+        key=f"selected_cross_camera_link_{case_id}"
     )
 
     selected_id = link_options[selected_label]
@@ -345,7 +353,8 @@ def render_cross_camera_linking():
             review_link(
                 selected_id,
                 status,
-                notes
+                notes,
+                investigation_id=case_id
             )
 
             st.success(

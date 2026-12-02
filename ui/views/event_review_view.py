@@ -3,13 +3,13 @@ import streamlit as st
 import pandas as pd
 
 from storage import db_manager
+from ui import case_scope
+from ui.state import active_investigation_id
 from services.events.event_reconstruction import (
     reconstruct_events,
-    get_reconstructed_events,
     get_event_observations,
     get_event_review_history,
     review_event,
-    get_event_summary,
     normalise_observations,
 )
 
@@ -26,7 +26,7 @@ def format_event_time(seconds):
     return f"{hours:02d}:{minutes:02d}:{remaining:02d}"
 
 
-def render_event_reconstruction(observations):
+def render_event_reconstruction(observations, investigation_id=None):
 
     st.subheader("Candidate events")
     st.caption(
@@ -38,6 +38,13 @@ def render_event_reconstruction(observations):
         "Events are AI-generated investigative candidates. "
         "They are not confirmed incidents or proof of identity."
     )
+
+    case_id = str(investigation_id or active_investigation_id() or "").strip()
+    if not case_id:
+        st.warning("No active investigation selected. Select an investigation in Evidence Upload before reconstructing events.")
+        return
+
+    authorized_source_ids = sorted(case_scope.source_ids(case_id))
 
     df = normalise_observations(observations)
 
@@ -98,15 +105,21 @@ def render_event_reconstruction(observations):
         "Generate candidate events",
         type="primary",
         width="stretch",
-        key="btn_generate_candidate_events"
+        key=f"btn_generate_candidate_events_{case_id}",
+        disabled=not authorized_source_ids,
     ):
+        if not authorized_source_ids:
+            st.error("No authorized sources belong to the active investigation.")
+            return
 
         with st.spinner("Reconstructing candidate events..."):
 
             generated = reconstruct_events(
                 observations,
                 max_gap_seconds=max_gap,
-                min_observations=min_observations
+                min_observations=min_observations,
+                authorized_source_ids=authorized_source_ids,
+                investigation_id=case_id,
             )
 
         st.toast(
@@ -119,9 +132,15 @@ def render_event_reconstruction(observations):
 
     st.subheader("2. Event dashboard")
 
-    events = get_reconstructed_events()
+    events = case_scope.events(case_id)
 
-    summary = get_event_summary()
+    summary = {
+        "total_events": len(events),
+        "pending_events": int((events["review_status"] == "Pending").sum()) if not events.empty else 0,
+        "approved_events": int((events["review_status"] == "Approved").sum()) if not events.empty else 0,
+        "rejected_events": int((events["review_status"] == "Rejected").sum()) if not events.empty else 0,
+        "flagged_events": int((events["review_status"] == "Flagged").sum()) if not events.empty else 0,
+    }
 
     metric_cols = st.columns(5)
 
@@ -252,7 +271,9 @@ def render_event_reconstruction(observations):
     st.markdown("**Supporting observations**")
 
     event_observation_ids = get_event_observations(
-        selected_event_id
+        selected_event_id,
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=case_id,
     )
 
     if not event_observation_ids.empty:
@@ -297,13 +318,16 @@ def render_event_reconstruction(observations):
                             ]:
                                 st.image(
                                     str(evidence_file),
-                                    width="stretch"
+                                    width="stretch",
+                                    caption=f"Evidence image {evidence_file.name}",
                                 )
 
                             elif evidence_file.suffix.lower() in [
                                 ".mp4", ".avi", ".mov", ".mkv"
                             ]:
-                                st.video(str(evidence_file))
+                                from ui.components import video_preview
+
+                                video_preview(evidence_file)
 
         else:
             st.warning(
@@ -360,7 +384,9 @@ def render_event_reconstruction(observations):
             review_event(
                 selected_event_id,
                 selected_status,
-                reviewer_notes
+                reviewer_notes,
+                authorized_source_ids=authorized_source_ids,
+                investigation_id=case_id,
             )
 
             db_manager.log_investigator_action(
@@ -381,7 +407,11 @@ def render_event_reconstruction(observations):
 
     st.subheader("5. Event review history")
 
-    history = get_event_review_history(selected_event_id)
+    history = get_event_review_history(
+        selected_event_id,
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=case_id,
+    )
 
     if history.empty:
 

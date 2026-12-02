@@ -1,5 +1,10 @@
 """TRACE-AI: FIND Workspace — Smart Home & Shop Object Finder.
 
+Task-oriented layout (Stage H): Step 1 choose environment and footage, Step 2 describe the object (the query
+interpretation is shown live, before any search runs) and optionally add a reference photo, Step 3 search and
+progress, Step 4 review sightings (timestamped, with camera, source file, detector confidence and crops), plus
+search history and a short explainer of what FIND does and does not do. Recorded footage only.
+
 Provides independent object tracking across HOME and SHOP environments:
 - Environment Selection (HOME vs SHOP)
 - Independent CCTV footage upload & management per environment
@@ -14,6 +19,7 @@ Provides independent object tracking across HOME and SHOP environments:
 
 from __future__ import annotations
 
+import html as _html
 import json
 import logging
 from pathlib import Path
@@ -25,14 +31,21 @@ import streamlit as st
 logger = logging.getLogger(__name__)
 
 from services.find.finder_engine import (
+    DuplicateFindJobError,
     build_find_evidence_graph,
+    cancel_find_search,
+    describe_query,
+    get_active_find_job,
     get_find_appearances,
     get_find_footage,
+    get_find_job_status,
     get_find_searches,
     get_find_sessions,
+    list_find_job_history,
     save_uploaded_find_video,
     save_uploaded_reference_image,
     search_object_in_video,
+    submit_find_search,
 )
 from services.protect.protect_engine import validate_and_open_image
 from storage.db_manager import delete_find_footage, get_all_sources, get_find_footage_by_id
@@ -82,7 +95,7 @@ def render_environment_selector() -> None:
                 badge_type="success",
             )
         )
-        if st.button("Enter HOME Environment", type="primary", use_container_width=True, key="btn_enter_home"):
+        if st.button("Enter HOME Environment", type="primary", width="stretch", key="btn_enter_home"):
             st.session_state["find_env"] = "HOME"
             st.rerun()
 
@@ -93,25 +106,23 @@ def render_environment_selector() -> None:
                 """
                 <div style="min-height: 140px; display: flex; flex-direction: column; justify-content: space-between;">
                     <div>
-                        <div style="color: #38bdf8; font-weight: 700; font-size: 0.92rem; margin-bottom: 6px;">
+                        <div style="color: #94a3b8; font-weight: 700; font-size: 0.92rem; margin-bottom: 6px;">
                             🛍️ Shop & Store Object Finder
                         </div>
-                        <p style="color: #cbd5e1; font-size: 0.85rem; line-height: 1.5; margin: 0;">
-                            Locate misplaced retail products, barcode scanners, shipment delivery boxes, equipment, tools, and store keys across retail CCTV streams.
+                        <p style="color: #94a3b8; font-size: 0.85rem; line-height: 1.5; margin: 0;">
+                            Retail mode is deferred until a formal requirement brief is provided. Use HOME mode for domestic lost-object discovery.
                         </p>
                     </div>
-                    <div style="margin-top: 10px; color: #34d399; font-family: monospace; font-size: 0.8rem; font-weight: 700;">
-                        STATUS: ACTIVE & AVAILABLE
+                    <div style="margin-top: 10px; color: #f59e0b; font-family: monospace; font-size: 0.8rem; font-weight: 700;">
+                        STATUS: INACTIVE / COMING SOON
                     </div>
                 </div>
                 """,
-                badge_text="SHOP AVAILABLE",
-                badge_type="success",
+                badge_text="COMING SOON",
+                badge_type="warning",
             )
         )
-        if st.button("Enter SHOP Environment", type="primary", use_container_width=True, key="btn_enter_shop"):
-            st.session_state["find_env"] = "SHOP"
-            st.rerun()
+        st.button("SHOP Mode (Coming Soon)", disabled=True, width="stretch", key="btn_enter_shop")
 
 
 def _render_footage_forensic_status(footage_id: str, video_path: str, env: str) -> None:
@@ -131,10 +142,16 @@ def _render_footage_forensic_status(footage_id: str, video_path: str, env: str) 
     if ex["status"] in ("QUEUED", "RUNNING"):
         st.caption(f"Forensic integrity: examination in progress ({ex['stage']}).")
         return
+    if ex["status"] == "CANCELLED":   # nothing was examined: never shown as an assessment
+        st.caption("Forensic integrity: the examination was cancelled before it started; nothing was examined.")
+        if st.button("Examine this footage now", key=f"fx_find_now_{footage_id}"):
+            st.session_state[f"find_exam_ids_{env}"] = [FX.submit_file(video_path, "FIND", footage_id)]
+            st.rerun()
+        return
     label = ASSESSMENT_LABELS.get(ex["assessment"], ex["assessment"])
     if ex["hash_status"] == "MISMATCH":
-        st.error("FILE INTEGRITY MISMATCH - file differs from its previously hashed version. Search results come from "
-                 "a file that changed after intake.")
+        st.error("FILE INTEGRITY MISMATCH — SEARCH BLOCKED: this file differs from its previously hashed version. "
+                 "FIND searches are disabled for mismatched evidence.")
     if ex["assessment"] in ("POTENTIAL_TAMPERING", "HIGH_CONCERN"):
         st.warning(f"Forensic integrity: **{label}** ({int(ex['findings_count'] or 0)} indicator(s)). You can still "
                    "search, but results from the flagged time ranges may be unreliable. Open the forensic report "
@@ -146,6 +163,152 @@ def _render_footage_forensic_status(footage_id: str, video_path: str, env: str) 
     if st.button("Open forensic report", key=f"fx_find_open_{footage_id}"):
         st.session_state[f"find_exam_ids_{env}"] = [ex["exam_id"]]
         st.rerun()
+
+
+def _render_send_to_investigation(search_id: str) -> None:
+    """FIND -> INVESTIGATE: register this footage and its sightings in a chosen investigation."""
+    from services.find.find_import import import_find_search
+    from storage.db_manager import get_investigations
+    from ui.state import active_investigation_id
+
+    st.subheader("📥 Module 7 · Send to an investigation")
+    st.caption("Registers this footage (SHA-256 checked, file referenced in place, not copied) and these sightings as "
+               "Pending observations in the investigation you choose, with a chain-of-custody event and a forensic "
+               "examination. A file already held by another investigation is refused.")
+    cases = get_investigations()
+    if not cases:
+        st.caption("No investigations exist yet. Open one in Evidence Upload first.")
+        return
+    labels = {f"{c['investigation_id']} · {c.get('title') or ''}": c["investigation_id"] for c in cases}
+    active = active_investigation_id()
+    default = next((i for i, v in enumerate(labels.values()) if v == active), None)
+    pick = st.selectbox("Investigation", list(labels), index=default, placeholder="Choose an investigation",
+                        key=f"find_import_case_{search_id}")
+    if st.button("Import into the investigation", key=f"btn_find_import_{search_id}", disabled=pick is None):
+        try:
+            res = import_find_search(search_id, labels[pick])
+        except (ValueError, FileNotFoundError) as exc:
+            st.error(str(exc))
+        else:
+            st.success(f"{'Registered' if res['created'] else 'Already registered; reused'} evidence {res['source_id']} "
+                       f"in {labels[pick]} with {res['observations']} sighting(s) as Pending observations. "
+                       + ("SHA-256 matches FIND's intake hash." if res["hash_checked_against_find"]
+                          else "No FIND intake hash existed; the SHA-256 was computed now."))
+
+
+def _render_job_history(env: str) -> None:
+    """Recent searches, including ones a server restart stopped (status INTERRUPTED)."""
+    history = list_find_job_history(env)
+    interrupted = [h for h in history if h.get("status") == "INTERRUPTED"]
+    label = f"Search history ({len(interrupted)} interrupted)" if interrupted else "Search history"
+    with st.expander(label, expanded=bool(interrupted)):
+        if not history:
+            st.caption("No searches recorded yet.")
+            return
+        if interrupted:
+            st.warning("INTERRUPTED means the server stopped before the search finished. Its results may be "
+                       "missing or incomplete: run the search again.")
+        st.dataframe([{
+            "Search": h.get("search_id"), "Query": h.get("search_query"), "Footage": h.get("footage_id"),
+            "Status": h.get("status"), "Submitted": h.get("submitted_at"), "Finished": h.get("finished_at") or "",
+            "Note": h.get("error") or "",
+        } for h in history], hide_index=True, width="stretch")
+
+
+FIND_EXPLAINER = (
+    "**Object detection.** YOLOv8n looks at sampled frames (every 5th by default) and reports boxes for the 80 "
+    "COCO object classes with a detector confidence. Each sighting is ESTIMATED. Objects outside those classes "
+    "(keys, wallets, spectacles, firearms) cannot be searched; FIND says so instead of searching a substitute.\n\n"
+    "**Tracking (anonymous track continuity).** A tracker (ByteTrack) gives boxes in one video anonymous IDs such "
+    "as TRK-3 so consecutive sightings can be grouped. IDs can switch under occlusion, and an object that leaves "
+    "and returns usually gets a new ID. Possible continuations are candidates, not identity.\n\n"
+    "**Identity-level retrieval: not performed.** FIND does not decide that a detected backpack is *your* "
+    "backpack, and it never identifies people (no face recognition). A reference photo only adds a colour "
+    "similarity score for ranking.\n\n"
+    "**Limits.** Recorded footage only. \"Not detected\" means not detected in the analysed frames, not absent. "
+    "Accuracy has been measured only on the synthetic find_v1 benchmark (BENCHMARKED on synthetic data, not "
+    "real-world validated)."
+)
+
+
+def _render_find_explainer() -> None:
+    with st.expander("What FIND does, and what it does not do", expanded=False):
+        st.markdown(FIND_EXPLAINER)
+
+
+def _render_query_preview(env: str, query: str, allow_proxy: bool) -> dict:
+    """Show how the typed query will be read, BEFORE the search runs (same function the search uses)."""
+    q = str(query or "").strip()
+    if not q:
+        st.caption("Type an object to see how FIND will read it.")
+        return {"classes": [], "kind": "EMPTY", "searchable": False}
+    d = describe_query(q, allow_proxy=allow_proxy)
+    lines = []
+    if d["kind"] == "EXACT":
+        lines.append(f"Searches the COCO class{'es' if len(d['classes']) > 1 else ''} "
+                     + ", ".join(f"`{c}`" for c in d["classes"]) + " (EXACT match).")
+    elif d["kind"] == "PROXY":
+        lines.append("PROXY mode: searches " + ", ".join(f"`{c}`" for c in d["classes"])
+                     + f" as stand-ins. A hit is that class, NOT '{_html.escape(q)}'; leads only.")
+    else:
+        lines.append(f"Not searchable: the YOLOv8n COCO detector has no class for '{_html.escape(q)}'. Running the "
+                     "search records an UNSUPPORTED_CLASS result; no substitute class is searched.")
+    for n in d["normalised"]:
+        lines.append(f"Normalised: '{n['typed']}' is read as `{n['searched_as']}` (spelling, spacing or same-object "
+                     "name).")
+    if d["modifiers"]:
+        lines.append("Describes the object, not searched on its own: "
+                     + ", ".join(f"'{m}'" for m in d["modifiers"]) + ".")
+    if d["proxy_classes_available"] and not allow_proxy:
+        lines.append("Opt-in proxy classes exist (" + ", ".join(d["proxy_classes_available"])
+                     + "); tick the proxy box only if a loose lead is useful.")
+    body = "Query interpretation (before searching): " + " ".join(lines) + f" Detector: {d['detector']}."
+    if d["kind"] == "EXACT":
+        st.info(body)
+    else:
+        st.warning(body)
+    if d["suggestion"]:
+        st.button(f"Did you mean '{d['suggestion']}'? Use it", key=f"find_preview_suggest_{env}",
+                  on_click=_use_query_suggestion, args=(env, d["suggestion"]),
+                  help="A close spelling match among supported objects. Nothing is searched until you press Find.")
+    return d
+
+
+def _render_sighting_gallery(search_id: str, appearances: list, recording: str, camera: str,
+                             max_items: int = 12) -> None:
+    """Crops of keyframe sightings with time, camera, source, class and detector confidence."""
+    with_crops = [a for a in appearances if a.get("crop_path")]
+    st.markdown(f"**Sighting crops ({len(with_crops)} keyframes of {len(appearances)} sightings)**")
+    if not with_crops:
+        st.caption("No crops were saved for this search.")
+        return
+    if len(with_crops) > max_items:                       # spread over the whole search, first and last included
+        step = (len(with_crops) - 1) / (max_items - 1)
+        with_crops = [with_crops[round(i * step)] for i in range(max_items)]
+    st.caption("Each crop is cut from the detector's box in the original frame: a derived image, the video file is "
+               "unchanged. The caption is the annotation (ESTIMATED class and detector confidence).")
+    cols = st.columns(4)
+    for i, a in enumerate(with_crops):
+        ok, _err, path = validate_and_open_image(a.get("crop_path"))
+        conf = float(a.get("detector_confidence", a.get("confidence")) or 0.0)
+        cap = (f"{float(a['timestamp_sec']):.2f} s · frame {a['frame_idx']} · {a.get('camera_id') or camera} · "
+               f"{recording} · {a['object_class']} {conf * 100:.0f}% · "
+               f"{a.get('track_segment_id') or a.get('tracking_id')} · {a.get('review_status', 'Pending')}")
+        with cols[i % 4]:
+            if ok:
+                st.image(path, caption=cap, width=160)
+            else:
+                st.caption(f"Crop unavailable (could not be verified). {cap}")
+
+
+def _render_evidence_review_note(appearances: list) -> None:
+    counts: dict = {}
+    for a in appearances:
+        counts[a.get("review_status", "Pending")] = counts.get(a.get("review_status", "Pending"), 0) + 1
+    summary = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+    st.caption(f"Evidence review ({summary}). FIND sightings stay Pending here. To review them formally, send them "
+               "to an investigation (Module 7 below): they become Pending observations that you approve or reject "
+               "under your self-declared reviewer name. Approval never changes their ESTIMATED status.")
 
 
 def render_find_dashboard(env: str) -> None:
@@ -162,20 +325,29 @@ def render_find_dashboard(env: str) -> None:
         )
     with top_col2:
         st.write("")
-        if st.button("🔄 Switch Env", use_container_width=True, key=f"btn_switch_{env}"):
+        if st.button("🔄 Switch Env", width="stretch", key=f"btn_switch_{env}"):
             st.session_state["find_env"] = None
             st.rerun()
     with top_col3:
         st.write("")
-        if st.button("🏠 Platform Hub", use_container_width=True, key=f"btn_hub_{env}"):
+        if st.button("🏠 Platform Hub", width="stretch", key=f"btn_hub_{env}"):
             st.session_state["active_workspace"] = "LANDING"
             st.switch_page("ui/pages/landing.py")
 
+    _render_find_explainer()
+
     # -------------------------------------------------------------
-    # SECTION 1: INDEPENDENT CCTV FOOTAGE UPLOAD & SELECTION
+    # STEP 1: ENVIRONMENT & FOOTAGE (Module 1: CCTV examination)
     # -------------------------------------------------------------
     st.write("")
-    st.subheader(f"📹 {env} CCTV Footage Repository")
+    st.caption("Workflow: Step 1 · Choose footage → Step 2 · Describe the object → Step 3 · Search → "
+               "Step 4 · Review sightings. Modules inside the steps: 1 · CCTV examination & footage forensics, "
+               "2 · Reference image, 3 · Object query, 4 · Sightings & evidence review, 5 · Tracking "
+               "(continuations), 6 · Object graph, 7 · Send to an investigation. Recorded footage only; live "
+               "cameras belong in PROTECT.")
+    st.subheader(f"Step 1 · Choose environment and footage — {env}")
+    st.caption(f"Environment: **{env}** (use Switch Env to change). Module 1 · CCTV examination: upload a "
+               "recording or pick one below; its forensic status is shown before you search.")
 
     # Upload sub-accordion
     with st.expander(f"📤 Upload New CCTV Footage for {env}", expanded=False):
@@ -214,7 +386,14 @@ def render_find_dashboard(env: str) -> None:
 
     # Available Footage in this environment
     env_footage = get_find_footage(env)
-    general_sources = get_all_sources()
+    # Fallback when this environment has no FIND footage: only the ACTIVE case's CCTV recordings (case selection
+    # step 1). It used to offer every registered source of every investigation (case isolation defect).
+    from storage import db_manager as _dbm
+    from ui.state import active_investigation_id
+
+    _case = active_investigation_id()
+    general_sources = (_dbm.get_sources_for_case(_case, modality="CCTV", exclude_test=True)
+                       if _case else [])
 
     selected_video_path: Optional[str] = None
     selected_source_id: str = f"SRC-{env}"
@@ -271,7 +450,8 @@ def render_find_dashboard(env: str) -> None:
                 st.info("Footage removed.")
                 st.rerun()
     elif general_sources:
-        st.info(f"ℹ️ No dedicated {env} recordings uploaded yet. Showing available surveillance feeds from system storage. You can upload dedicated footage above.")
+        st.info(f"ℹ️ No dedicated {env} recordings uploaded yet. Showing the CCTV recordings of the active case "
+                f"{_case}. You can upload dedicated footage above.")
         src_map = {
             f"📹 [{s['source_id'][:8]}] {s.get('source_name')} ({s.get('camera_id')})": s
             for s in general_sources
@@ -291,31 +471,69 @@ def render_find_dashboard(env: str) -> None:
             f"Filename: '{selected_video_name}', Duration: {selected_duration:.2f}s"
         )
     else:
-        st.warning("⚠️ No CCTV recordings available. Please upload a video file above to begin searching.")
+        st.warning("⚠️ No CCTV recordings available. Upload a video file above, or select a case on the Platform Hub "
+                   "to search its recordings.")
         return
 
     st.divider()
 
     # -------------------------------------------------------------
-    # SECTION 2: OPTIONAL REFERENCE IMAGE UPLOAD
+    # STEP 2: DESCRIBE THE OBJECT (Module 3 query, Module 2 optional reference image)
     # -------------------------------------------------------------
-    st.markdown("### 🖼️ Optional Reference Image")
-    st.caption("Have a picture of the missing object? Upload it to improve the search.")
+    st.subheader("Step 2 · Describe the object")
+    st.caption("Module 3 · Object query: type what you are looking for. FIND shows how it will read the query "
+               "before anything is searched.")
+    suggestions = (
+        ["person", "backpack", "cell phone", "remote", "bottle", "laptop", "handbag", "chair"]
+        if env == "HOME"
+        else ["bottle", "cup", "laptop", "backpack", "cell phone", "remote", "book"]
+    )
+    st.write(f"**Quick suggestions for {env}:**")
+    chip_cols = st.columns(len(suggestions))
+    query_key = f"query_input_{env}"
+    for idx, chip in enumerate(suggestions):
+        with chip_cols[idx]:
+            if st.button(chip, key=f"chip_{env}_{chip}", width="stretch"):
+                # Set before the text box is created in this run, so the chip really replaces the typed query.
+                st.session_state[query_key] = chip
+                st.session_state[f"current_find_query_{env}"] = chip
+    if query_key not in st.session_state:
+        st.session_state[query_key] = st.session_state.get(f"current_find_query_{env}", suggestions[0])
+    search_query = st.text_input("Object to find", placeholder="e.g. person, backpack, cell phone, laptop",
+                                 key=query_key,
+                                 help="One object per search. Spelling variants are corrected and shown below.")
+    st.session_state[f"current_find_query_{env}"] = search_query
+    allow_proxy = st.checkbox(
+        "Allow approximate proxy COCO classes if exact class is unsupported (investigative lead only, never verified)",
+        value=False,
+        key=f"allow_proxy_{env}",
+    )
+    preview = _render_query_preview(env, search_query, allow_proxy)
 
+    from services.find.motion_gate import NOTE as MOTION_NOTE
+
+    motion_gating = st.checkbox("Faster on long, static recordings: skip unchanged frames", value=False,
+                                key=f"motion_gating_{env}", help=MOTION_NOTE)
+
+    st.markdown("**Module 2 · Reference photo (optional)**")
+    st.caption("A photo of the missing object adds a colour-similarity score to each sighting. It helps ranking "
+               "only; it does not identify your object.")
     ref_col1, ref_col2 = st.columns([3, 2])
     with ref_col1:
         uploaded_ref_img = st.file_uploader(
             "Upload Reference Photo (Optional)",
             type=["jpg", "jpeg", "png"],
             key=f"ref_img_uploader_{env}",
-            help="Uploading an image allows visual similarity comparison against candidate detections, refining confidence scores.",
+            help="Adds an HSV colour-histogram similarity to candidate detections. Not an identity match.",
         )
     with ref_col2:
         stored_ref_path = st.session_state.get(f"find_ref_img_{env}")
-        if uploaded_ref_img is not None:
-            # Save reference image
+        ref_key = f"find_ref_file_id_{env}"
+        if uploaded_ref_img is not None and st.session_state.get(ref_key) != getattr(uploaded_ref_img, "file_id", None):
+            # Save the reference image once per upload (it used to be saved again on every rerun).
             saved_ref_path = save_uploaded_reference_image(uploaded_ref_img, environment=env)
             st.session_state[f"find_ref_img_{env}"] = saved_ref_path
+            st.session_state[ref_key] = getattr(uploaded_ref_img, "file_id", None)
             stored_ref_path = saved_ref_path
 
         if stored_ref_path:
@@ -328,84 +546,141 @@ def render_find_dashboard(env: str) -> None:
                     st.rerun()
             else:
                 st.session_state[f"find_ref_img_{env}"] = None
-                st.info("ℹ️ No reference photo provided. Search will use text-based neural classification.")
+                st.caption("No reference photo: the search uses the object class only.")
         else:
-            st.info("ℹ️ No reference photo provided. Search will use text-based neural classification.")
+            st.caption("No reference photo: the search uses the object class only.")
 
     st.divider()
 
     # -------------------------------------------------------------
-    # SECTION 3: SUBMIT NEW OBJECT SEARCH QUERY
+    # STEP 3: SEARCH & PROGRESS
     # -------------------------------------------------------------
-    st.markdown("### 🔍 Submit New Object Search")
-    suggestions = (
-        ["bike keys", "chair", "mobile phone", "remote", "backpack", "wallet", "water bottle", "spectacles"]
-        if env == "HOME"
-        else ["barcode scanner", "delivery box", "product", "shop keys", "backpack", "laptop", "bottle"]
-    )
-    st.write(f"**Quick Search Suggestions for {env}:**")
-    chip_cols = st.columns(len(suggestions))
-    selected_query_chip = None
-    for idx, chip in enumerate(suggestions):
-        with chip_cols[idx]:
-            if st.button(chip, key=f"chip_{env}_{chip}", use_container_width=True):
-                selected_query_chip = chip
-                st.session_state[f"current_find_query_{env}"] = chip
-
+    st.subheader("Step 3 · Search and progress")
     q_col1, q_col2 = st.columns([3, 1])
     with q_col1:
-        default_q = selected_query_chip or st.session_state.get(f"current_find_query_{env}", suggestions[0])
-        search_query = st.text_input("Enter New Object Search Query", value=default_q, placeholder="e.g. Where were my bike keys last seen?", key=f"query_input_{env}")
-        st.session_state[f"current_find_query_{env}"] = search_query
+        target_txt = (", ".join(f"`{c}`" for c in preview["classes"]) if preview["classes"]
+                      else "nothing (unsupported: the search is recorded as UNSUPPORTED_CLASS, no detection runs)")
+        st.markdown(f"Ready to search **{_html.escape(str(selected_video_name))}** on camera "
+                    f"`{selected_camera_id}` for {target_txt}. Every 5th frame is analysed; the search runs in "
+                    "the background and can be cancelled.")
     with q_col2:
-        st.write("")
-        st.write("")
-        run_search_btn = st.button("🔍 Find Object", type="primary", use_container_width=True, key=f"btn_run_search_{env}")
+        from services.find.finder_engine import check_find_forensic_integrity
 
-    if run_search_btn and selected_video_path:
+        fg_status = check_find_forensic_integrity(selected_source_id, selected_video_path or "")
+        tracked_job_id = st.session_state.get(f"active_find_job_id_{env}")
+        tracked_job = get_find_job_status(tracked_job_id) if tracked_job_id else None
+        if tracked_job_id and tracked_job is None:
+            st.session_state.pop(f"active_find_job_id_{env}", None)
+            tracked_job_id = None
+        active_bg_job = tracked_job if (tracked_job and tracked_job.get("status") in ("QUEUED", "RUNNING", "CANCELLING")) else get_active_find_job(env)
+        run_search_btn = st.button(
+            "🔍 Find Object",
+            type="primary",
+            width="stretch",
+            key=f"btn_run_search_{env}",
+            disabled=bool(fg_status.get("blocked")) or bool(active_bg_job),
+        )
+    if fg_status.get("blocked"):
+        st.error(f"Search blocked by integrity gate: {fg_status.get('reason')}")
+
+    # Live background progress & cooperative cancellation (non-blocking st.fragment)
+    def _render_job_monitor(job_id: str) -> None:
+        j = get_find_job_status(job_id)
+        if not j:
+            st.session_state.pop(f"active_find_job_id_{env}", None)
+            return
+        j_status = j.get("status")
+        if j_status in ("QUEUED", "RUNNING", "CANCELLING"):
+            f_an = j.get("frames_analyzed", 0)
+            f_tot = j.get("frames_total")
+            pct = j.get("progress_pct")
+            det_n = j.get("detections_so_far", 0)
+            elapsed = j.get("elapsed_sec", 0.0)
+            tot_label = str(f_tot) if f_tot is not None else "Unknown"
+            st.info(
+                f"Background search `{j['search_id']}` (**{j['search_query']}**) — "
+                f"Status: **{j_status}** | Stage: `{j.get('stage')}` | "
+                f"Frames: `{f_an} / {tot_label}` | Detections: `{det_n}` | Elapsed: `{elapsed:.1f}s`"
+            )
+            if pct is not None:
+                st.progress(min(1.0, max(0.0, float(pct) / 100.0)), text=f"{pct:.1f}% ({j.get('stage')})")
+            else:
+                st.caption("⏳ Total frame count unknown — indeterminate progress.")
+            if st.button("🛑 Cancel Search", key=f"btn_cancel_find_{env}", disabled=not j.get("cancellable")):
+                cancel_find_search(j["search_id"])
+                st.rerun()
+        elif j_status in ("COMPLETED", "CANCELLED", "UNSUPPORTED_CLASS"):
+            res = j.get("result") or {}
+            if j.get("cancel_requested_late"):
+                res = {**res, "status_message": "Cancel arrived after the search had already finished, so its "
+                                                "saved results were kept. " + str(res.get("status_message") or "")}
+            st.session_state[f"active_find_search_id_{env}"] = j["search_id"]
+            st.session_state[f"latest_search_res_{env}"] = res
+            st.session_state.pop(f"active_find_job_id_{env}", None)
+            st.session_state.pop(f"select_session_{env}", None)
+            if j_status == "CANCELLED":
+                st.warning(res.get("status_message", f"Search {j['search_id']} was cancelled."))
+            elif j_status == "UNSUPPORTED_CLASS":
+                st.warning(res.get("status_message", "Unsupported object class."))
+            elif res.get("found"):
+                st.info(res.get("status_message", "Background search completed."))
+            else:
+                st.warning(res.get("status_message", "Background search completed with 0 detections."))
+            st.rerun()
+        elif j_status == "FAILED":
+            st.error(f"Background search `{j['search_id']}` failed: {j.get('error_message')}")
+            st.session_state.pop(f"active_find_job_id_{env}", None)
+
+    if tracked_job:
+        if tracked_job.get("status") in ("QUEUED", "RUNNING", "CANCELLING") and hasattr(st, "fragment"):
+            @st.fragment(run_every=1.0)
+            def _poll_find_job() -> None:
+                _render_job_monitor(tracked_job["search_id"])
+
+            _poll_find_job()
+        else:
+            _render_job_monitor(tracked_job["search_id"])
+
+    if run_search_btn and selected_video_path and not active_bg_job:
         # STAGE 2 DIAGNOSTIC LOG: Submitted footage ID and filename
         logger.info(
             f"[FIND INTEGRITY PIPELINE - STAGE 2/5] Submitted Footage ID: '{selected_source_id}', "
             f"Filename: '{selected_video_name}', Camera: '{selected_camera_id}', Query: '{search_query}', Environment: '{env}'"
         )
-        with st.spinner(f"Scanning {selected_video_name} (Camera: {selected_camera_id}) with YOLOv8 & ByteTrack for '{search_query}'..."):
-            try:
-                active_ref = st.session_state.get(f"find_ref_img_{env}")
-                res = search_object_in_video(
-                    video_path=selected_video_path,
-                    source_video_id=selected_source_id,
-                    camera_id=selected_camera_id,
-                    search_query=search_query,
-                    environment=env,
-                    reference_image_path=active_ref,
-                    footage_id=selected_source_id,
-                    expected_filename=selected_video_name,
-                    enforce_integrity=True,
-                )
-                # Ensure the newly created search is selected immediately
-                st.session_state[f"active_find_search_id_{env}"] = res["search_id"]
-                st.session_state[f"latest_search_res_{env}"] = res
-                if f"select_session_{env}" in st.session_state:
-                    del st.session_state[f"select_session_{env}"]
-
-                if res["found"]:
-                    st.success(f"Search completed! Found {res['total_appearances']} appearance(s) of '{search_query}' on {selected_camera_id}.")
-                else:
-                    st.warning(f"Search completed — '{search_query}' was not detected in this recording.")
-                st.rerun()
-            except Exception as e:
-                st.error(f"Error executing object search: {e}")
+        try:
+            active_ref = st.session_state.get(f"find_ref_img_{env}")
+            submitted_id = submit_find_search(
+                video_path=selected_video_path,
+                source_video_id=selected_source_id,
+                camera_id=selected_camera_id,
+                search_query=search_query,
+                environment=env,
+                reference_image_path=active_ref,
+                footage_id=selected_source_id,
+                expected_filename=selected_video_name,
+                enforce_integrity=True,
+                allow_proxy=allow_proxy,
+                motion_gating=motion_gating,
+            )
+            st.session_state[f"active_find_job_id_{env}"] = submitted_id
+            st.rerun()
+        except DuplicateFindJobError as dup_exc:
+            st.warning(str(dup_exc))
+        except Exception as e:
+            st.error(f"Error submitting object search: {e}")
 
     # -------------------------------------------------------------
     # SECTION 4: INSPECT SEARCH RESULT SESSIONS
     # -------------------------------------------------------------
     st.divider()
+    st.subheader("Step 4 · Review sightings")
+    _render_job_history(env)
     searches = get_find_searches(environment=env, exclude_test=True)
     if not searches:
         st.info("ℹ️ No previous searches in this environment. Select a video and click **Find Object** above.")
         return
 
-    st.subheader(f"📊 {env} Search Result Sessions")
+    st.markdown(f"**📊 Module 4 · Sightings & evidence review — {env} search sessions**")
 
     # Build options mapping
     search_options = {}
@@ -433,6 +708,11 @@ def render_find_dashboard(env: str) -> None:
     current_search = search_options[inspect_label]
     search_id = current_search["search_id"]
     query_text = current_search["target_object_query"]
+    from services.find.finder_engine import classify_query_mapping
+
+    _classes, _kind, _note = classify_query_mapping(str(query_text or ""))
+    if _kind != "EXACT" or "Query normalised" in _note:     # say how the query was read, not just the result
+        st.caption(f"How the query was read: {_note}")
     session_camera_id = current_search.get("camera_id") or default_camera_id
     session_footage_id = current_search.get("footage_id") or current_search.get("source_video_id") or "UNKNOWN"
 
@@ -472,7 +752,7 @@ def render_find_dashboard(env: str) -> None:
                 </span>
             </div>
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 16px; font-size: 0.88rem; color: #f1f5f9; margin-top: 6px;">
-                <div><b>SEARCH QUERY:</b> <span style="color: #ffffff; font-weight: 700;">"{query_text}"</span></div>
+                <div><b>SEARCH QUERY:</b> <span style="color: #ffffff; font-weight: 700;">"{_html.escape(str(query_text))}"</span></div>
                 <div><b>SOURCE FILENAME:</b> <span style="color: #cbd5e1; font-family: monospace;">{session_recording_name}</span></div>
                 <div><b>FOOTAGE ID:</b> <span style="color: #94a3b8; font-family: monospace;">{session_footage_id}</span></div>
                 <div><b>CAMERA CHANNEL:</b> <span style="font-family: monospace; color: #34d399; font-weight: 700;">{session_camera_id}</span></div>
@@ -484,6 +764,40 @@ def render_find_dashboard(env: str) -> None:
     )
 
     appearances = get_find_appearances(search_id)
+
+    # -------------------------------------------------------------
+    # RESULT CASE 0: UNSUPPORTED OBJECT CLASS (KI-21 HONEST GUARD)
+    # -------------------------------------------------------------
+    if not appearances and current_search.get("analysis_status") == "UNSUPPORTED_CLASS":
+        render_html(
+            f"""
+            <div style="padding: 1.4rem; background: linear-gradient(135deg, rgba(245, 158, 11, 0.12) 0%, rgba(13, 23, 42, 0.95) 100%); border: 1px solid #f59e0b; border-radius: 12px; margin-bottom: 1.5rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.95rem; font-weight: 800; color: #f59e0b; letter-spacing: 0.1em; text-transform: uppercase;">
+                        ⚠️ UNSUPPORTED OBJECT CLASS
+                    </span>
+                    <span style="padding: 3px 10px; border-radius: 4px; background: rgba(245, 158, 11, 0.2); color: #fde68a; font-family: monospace; font-size: 0.78rem; font-weight: 700;">
+                        NO SUBSTITUTE RUN
+                    </span>
+                </div>
+                <div style="font-family: 'JetBrains Mono', monospace; font-size: 1.05rem; font-weight: 700; color: #ffffff; margin-bottom: 8px;">
+                    The current YOLOv8n COCO detector cannot directly detect "{_html.escape(str(query_text))}".
+                </div>
+                <div style="color: #cbd5e1; font-size: 0.86rem; line-height: 1.6;">
+                    No unrelated substitute object detection was executed, and no false appearance records were created.
+                    Supported COCO classes include: <code>person</code>, <code>backpack</code>, <code>handbag</code>, <code>suitcase</code>, <code>cell phone</code>, <code>remote</code>, <code>bottle</code>, <code>laptop</code>, <code>book</code>, <code>chair</code>, <code>cup</code>, <code>scissors</code>, <code>umbrella</code>.
+                </div>
+            </div>
+            """
+        )
+        from services.find.finder_engine import suggest_query_class
+
+        suggestion = suggest_query_class(str(query_text or ""))
+        if suggestion:
+            st.button(f"Search for '{suggestion}' instead", key=f"find_suggest_{search_id}",
+                      on_click=_use_query_suggestion, args=(env, suggestion),
+                      help="A close spelling match among supported objects. Nothing is searched until you choose it.")
+        return
 
     # -------------------------------------------------------------
     # RESULT CASE 1: OBJECT NOT DETECTED
@@ -525,31 +839,38 @@ def render_find_dashboard(env: str) -> None:
         return
 
     # -------------------------------------------------------------
-    # RESULT CASE 2: OBJECT FOUND & TRACKED
+    # RESULT CASE 2: CANDIDATE SIGHTINGS (HONEST CLASSIFICATION)
     # -------------------------------------------------------------
-    # Sort chronologically to guarantee latest detection is true latest
     appearances.sort(key=lambda x: float(x.get("timestamp_sec", 0.0)))
     last_app = appearances[-1]
+    cand_types = {a.get("candidate_type", "UNCERTAIN") for a in appearances}
+    has_exact = bool(cand_types & {"EXACT_CLASS", "VISUAL_CANDIDATE"})
+    banner_color = "#10b981" if has_exact else "#f59e0b"
+    banner_title = (
+        f"CANDIDATE SIGHTINGS (EXACT CLASS) — {query_text.upper()}"
+        if has_exact
+        else f"⚠️ PROXY / UNCERTAIN CANDIDATES — {query_text.upper()} (NOT VERIFIED AS EXACT OBJECT)"
+    )
 
     render_html(
         f"""
-        <div style="padding: 1.4rem; background: linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(13, 23, 42, 0.95) 100%); border: 1px solid #10b981; border-radius: 12px; box-shadow: 0 4px 20px rgba(16, 185, 129, 0.2); margin-bottom: 1.5rem;">
+        <div style="padding: 1.4rem; background: linear-gradient(135deg, rgba(15, 23, 42, 0.92) 0%, rgba(13, 23, 42, 0.98) 100%); border: 1px solid {banner_color}; border-radius: 12px; margin-bottom: 1.5rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.95rem; font-weight: 800; color: #34d399; letter-spacing: 0.1em; text-transform: uppercase;">
-                    🎯 OBJECT FOUND — {query_text.upper()}
+                <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.95rem; font-weight: 800; color: {banner_color}; letter-spacing: 0.08em; text-transform: uppercase;">
+                    {banner_title}
                 </span>
-                <span style="padding: 3px 10px; border-radius: 4px; background: rgba(16, 185, 129, 0.25); color: #6ee7b7; font-family: monospace; font-size: 0.78rem; font-weight: 700;">
-                    LAST SIGHTING: {float(last_app['timestamp_sec']):.2f}s
+                <span style="padding: 3px 10px; border-radius: 4px; background: rgba(56, 189, 248, 0.2); color: #7dd3fc; font-family: monospace; font-size: 0.78rem; font-weight: 700;">
+                    LAST CANDIDATE: {float(last_app['timestamp_sec']):.2f}s
                 </span>
             </div>
-            <div style="font-family: 'JetBrains Mono', monospace; font-size: 1.15rem; font-weight: 700; color: #ffffff;">
-                Last seen at {float(last_app['timestamp_sec']):.2f}s on Camera {last_app.get('camera_id', session_camera_id)} (Track: {last_app['tracking_id']})
+            <div style="font-family: 'JetBrains Mono', monospace; font-size: 1.08rem; font-weight: 700; color: #ffffff;">
+                Last candidate ({last_app['object_class']} · {last_app.get('candidate_type', 'UNCERTAIN')}) at {float(last_app['timestamp_sec']):.2f}s on {last_app.get('camera_id', session_camera_id)} (Segment: {last_app.get('track_segment_id', last_app['tracking_id'])})
             </div>
             <div style="margin-top: 8px; color: #cbd5e1; font-size: 0.84rem; line-height: 1.5;">
-                <b>RECORDING:</b> {session_recording_name} &nbsp;|&nbsp; <b>FOOTAGE ID:</b> <span style="font-family: monospace; color: #94a3b8;">{session_footage_id}</span> &nbsp;|&nbsp; <b>CAMERA:</b> <span style="font-family: monospace; color: #34d399;">{session_camera_id}</span> &nbsp;|&nbsp; <b>FIRST SEEN:</b> {float(current_search['first_seen_sec'] or 0):.2f}s &nbsp;|&nbsp; <b>TOTAL SIGHTINGS:</b> {len(appearances)}
+                <b>RECORDING:</b> {session_recording_name} &nbsp;|&nbsp; <b>FOOTAGE ID:</b> <span style="font-family: monospace; color: #94a3b8;">{session_footage_id}</span> &nbsp;|&nbsp; <b>CAMERA:</b> <span style="font-family: monospace; color: #34d399;">{session_camera_id}</span> &nbsp;|&nbsp; <b>FIRST SEEN:</b> {float(current_search['first_seen_sec'] or 0):.2f}s &nbsp;|&nbsp; <b>TOTAL CANDIDATES:</b> {len(appearances)}
             </div>
             <div style="margin-top: 8px; color: #94a3b8; font-size: 0.82rem; line-height: 1.5;">
-                ⚠️ <b>Forensic Boundary Notice</b>: An object's last visible appearance indicates where it was last detected by this camera. It does <b>not</b> guarantee the object remains at this spot or that it was taken; it simply records the final moment it was within optical view.
+                ⚠️ <b>Forensic Boundary Notice</b>: Candidate sightings require human verification. Visual similarity (HSV histogram correlation) and proxy COCO classes do <b>not</b> prove physical identity or that the queried object remains at this location.
             </div>
         </div>
         """
@@ -580,32 +901,65 @@ def render_find_dashboard(env: str) -> None:
             st.metric("Last Seen", f"{float(current_search['last_seen_sec'] or 0):.2f}s")
 
         st.write("")
-        st.write(f"**Target Class:** `{last_app['object_class']}`")
-        st.write(f"**Detector Confidence:** `{float(last_app['confidence'])*100:.1f}%`")
-        st.write(f"**ByteTrack ID:** `{last_app['tracking_id']}`")
+        det_conf = last_app.get("detector_confidence", last_app["confidence"])
+        sim_val = last_app.get("similarity_score")
+        st.write(f"**Detected Class:** `{last_app['object_class']}` (`{last_app.get('candidate_type', 'UNCERTAIN')}`)")
+        st.write(f"**Detector Confidence:** `{float(det_conf)*100:.1f}%`")
+        st.write(f"**Reference Similarity (HSV):** `{f'{float(sim_val)*100:.1f}%' if sim_val is not None else 'N/A'}`")
+        st.write(f"**Track / Segment:** `{last_app.get('track_segment_id', last_app['tracking_id'])}`")
+        st.write(f"**Review Status:** `{last_app.get('review_status', 'Pending')}`")
         st.write(f"**Verified Camera ID:** `{last_app.get('camera_id', session_camera_id)}`")
 
     # Chronological Appearance Timeline
     st.write("")
-    st.subheader(f"⏱️ Chronological Sighting Timeline ({len(appearances)} Detections)")
+    st.subheader(f"⏱️ Chronological Candidate Timeline ({len(appearances)} Detections)")
     app_table = []
     for a in appearances:
         is_last = int(a.get("is_last_appearance", 0)) == 1
+        d_conf = a.get("detector_confidence", a["confidence"])
+        s_val = a.get("similarity_score")
+        lims = "; ".join(a.get("match_limitations") or [])
         app_table.append({
             "Appearance ID": a["appearance_id"],
             "Timestamp": f"{float(a['timestamp_sec']):.2f}s",
             "Frame": a["frame_idx"],
             "Camera": a.get("camera_id", session_camera_id),
-            "Class": a["object_class"],
-            "Confidence": f"{float(a['confidence'])*100:.1f}%",
-            "Tracking ID": a["tracking_id"],
-            "Status": "🚨 LAST SEEN" if is_last else "Observed",
+            "Source": session_recording_name,
+            "Detected Class": a["object_class"],
+            "Candidate Type": a.get("candidate_type", "UNCERTAIN"),
+            "Detector Conf.": f"{float(d_conf)*100:.1f}%",
+            "Ref. Similarity": f"{float(s_val)*100:.1f}%" if s_val is not None else "N/A",
+            "Track Segment": a.get("track_segment_id", a["tracking_id"]),
+            "Review": f"{a.get('review_status', 'Pending')}" + (" (Last)" if is_last else ""),
+            "Limitations": lims or "-",
         })
-    st.dataframe(pd.DataFrame(app_table), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(app_table), width="stretch", hide_index=True)
+    st.caption("Timestamps are frame index / nominal frame rate, in seconds from the start of the recording (not "
+               "wall-clock time). Every sighting is ESTIMATED: the detector's box and class, not a confirmed object.")
+    _render_sighting_gallery(search_id, appearances, session_recording_name, session_camera_id)
+    _render_evidence_review_note(appearances)
+
+    # FND-OCC: fragments that may be one object seen with a gap
+    from services.find.track_continuity import NOTE as CONTINUITY_NOTE, link_track_fragments
+
+    continuity = link_track_fragments(appearances)
+    st.subheader(f"🔗 Module 5 · Tracking — Possible track continuations ({len(continuity['chains'])})")
+    st.caption(CONTINUITY_NOTE + f" Linked when the next fragment of the same class starts within "
+               f"{continuity['settings']['max_gap_s']:.0f} s and near where the previous one ended.")
+    if continuity["chains"]:
+        st.dataframe(pd.DataFrame([{
+            "Chain": c["chain_id"], "Class": c["object_class"], "Fragments": " → ".join(c["segments"]),
+            "From": f"{c['first_t']:.2f}s", "To": f"{c['last_t']:.2f}s", "Sightings": c["sightings"],
+            "Gaps (s)": ", ".join(f"{l['gap_s']:.2f}" for l in c["links"]),
+        } for c in continuity["chains"]]), width="stretch", hide_index=True)
+    else:
+        st.caption("No fragments look like one object seen with a gap.")
+
+    _render_send_to_investigation(search_id)
 
     # Dedicated Isolated FIND Evidence Graph
     st.write("")
-    st.subheader("🔍 Isolated FIND Object Graph")
+    st.subheader("🔍 Module 6 · Isolated FIND Object Graph")
     st.caption("Network diagram representing detection events strictly for the selected object search.")
     G = build_find_evidence_graph(search_id)
     if G.number_of_nodes() > 0:
@@ -628,9 +982,20 @@ def render_find_dashboard(env: str) -> None:
             st.code("\n".join(node_labels[:12]), language="text")
 
 
+
+def _use_query_suggestion(env: str, suggestion: str) -> None:
+    """Button callback: put the suggested object into the query box (runs before the next script run)."""
+    st.session_state[f"query_input_{env}"] = suggestion
+    st.session_state[f"current_find_query_{env}"] = suggestion
+
+
 def render() -> None:
     inject_theme()
     current_env = st.session_state.get("find_env")
+    if current_env == "SHOP":
+        st.warning("SHOP mode is Inactive / Coming Soon. Returning to environment selector.")
+        st.session_state["find_env"] = None
+        current_env = None
     if not current_env:
         render_environment_selector()
     else:

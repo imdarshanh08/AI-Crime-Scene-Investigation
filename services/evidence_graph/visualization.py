@@ -9,6 +9,7 @@ panel with its source, timing, confidence, provenance and reasoning.
 from __future__ import annotations
 
 import base64
+import html as _html
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -22,6 +23,11 @@ from services.evidence_graph import appearance
 from services.evidence_graph import schema as S
 
 STATUS_BORDER = {"Approved": "#22c55e", "Rejected": "#ef4444", "Flagged": "#f59e0b", "Pending": "#94a3b8"}
+# Review status is also shown by the border's line, so it does not depend on seeing colour (WCAG 1.4.1).
+STATUS_BORDER_STYLE = {"Approved": "solid", "Rejected": "dashed", "Flagged": "double", "Pending": "dotted"}
+STATUS_STYLE_NOTE = ("The border shows the review status by colour and by line: solid = approved, dashed = "
+                     "rejected, double (thick in the legacy view) = flagged, dotted = pending.")
+_VIS_DASHES = {"dashed": [8, 4], "dotted": [2, 4]}
 COMMUNITY_PALETTE = ["#60a5fa", "#f59e0b", "#34d399", "#f472b6", "#a78bfa", "#fb923c", "#22d3ee",
                      "#facc15", "#4ade80", "#e879f9", "#38bdf8", "#fda4af"]
 
@@ -159,12 +165,15 @@ def render_graph_html(
         color = community_of.get(n, style["color"])
         faded = dim and n not in highlight_nodes
         border = STATUS_BORDER.get(d.get("status", ""), color)
+        border_style = STATUS_BORDER_STYLE.get(d.get("status", ""), "solid")
         kwargs: Dict[str, Any] = dict(
-            label=d.get("label", n), title=f"{d['type']}: {d.get('label', n)}\n{_fmt_time(d)}",
+            label=d.get("label", n),
+            title=_html.escape(f"{d['type']}: {d.get('label', n)}\n{_fmt_time(d)}"),   # PyVis may use innerHTML
             shape=style["shape"], size=18 if d["type"] in S.STRUCTURAL_TYPES else 14,
             color={"background": color, "border": border,
                    "highlight": {"background": color, "border": "#f8fafc"}},
-            borderWidth=3 if n in highlight_nodes else 2,
+            borderWidth=4 if border_style == "double" else (3 if n in highlight_nodes else 2),
+            shapeProperties={"borderDashes": _VIS_DASHES.get(border_style, False)},
             opacity=0.25 if faded else 1.0,
             font={"color": "#64748b" if faded else "#e2e8f0"},
         )
@@ -190,16 +199,18 @@ def render_graph_html(
         on_path = (u, v) in highlight_edges or (v, u) in highlight_edges
         faded = dim and not (u in highlight_nodes and v in highlight_nodes)
         eid = f"e{i}"
+        conf = d.get("confidence")
+        conf_label = f"{conf:.0%}" if isinstance(conf, (int, float)) else "N/A"
         net.add_edge(
-            u, v, id=eid, title=f"{d['relation']} ({d['confidence']:.0%}, {d['origin']})",
+            u, v, id=eid, title=f"{d['relation']} ({conf_label}, {d['origin']})",
             label=d["relation"] if show_edge_labels or on_path else "",
             color={"color": "#f8fafc" if on_path else style["color"], "opacity": 0.15 if faded else 0.9},
-            dashes=style["dashes"], width=4 if on_path else (1 + 2 * float(d.get("confidence") or 0)),
+            dashes=style["dashes"], width=4 if on_path else (1 + 2 * float(conf or 0)),
         )
         edge_details[eid] = {
             "title": d["relation"],
             "rows": [("From", G.nodes[u].get("label", u)), ("To", G.nodes[v].get("label", v)),
-                     ("Confidence", f"{d['confidence']:.0%}"), ("Origin", d["origin"]), ("Status", d["status"]),
+                     ("Confidence", conf_label), ("Origin", d["origin"]), ("Status", d["status"]),
                      ("Clock basis", d.get("basis") or "-"),
                      ("Provenance", ", ".join(str(p) for p in d.get("provenance", []) if p)[:120] or "-")],
             "text": d["reasoning"], "status": d["status"],
@@ -208,7 +219,8 @@ def render_graph_html(
     html = net.generate_html()
     inspector = f"""
     <style>
-      body {{ margin: 0; }}
+      /* PyVis wraps the network in a white Bootstrap card: keep the frame dark end to end. */
+      html, body, .card, .card-body, #mynetwork {{ margin: 0; background: #0b1220 !important; border: 0 !important; }}
       #inspector {{ position: absolute; top: 12px; right: 12px; width: 300px; max-height: 88%; overflow: auto;
         background: rgba(15, 23, 42, 0.96); border: 1px solid #1e293b; border-radius: 8px; padding: 12px 14px;
         font: 12px/1.45 Inter, 'Segoe UI', sans-serif; color: #cbd5e1; z-index: 10; }}

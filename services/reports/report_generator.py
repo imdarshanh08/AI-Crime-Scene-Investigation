@@ -11,6 +11,7 @@ Generates structured, professional case reports with:
 
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -29,10 +30,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from core.config import ROOT  # noqa: E402
-OUTPUT_DIR = ROOT / "outputs"
-REPORTS_DIR = OUTPUT_DIR / "reports"
-REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+from core.config import OUTPUT_DIR, REPORTS_DIR  # noqa: E402
 
 OBSERVATION_REGISTER_LIMIT = 60
 AUDIT_TRAIL_LIMIT = 40
@@ -179,12 +177,17 @@ def generate_pdf_report(
     audit_logs_df: Optional[pd.DataFrame] = None,
     notes: str = "",
     evidence_graph=None,
+    audit_scope_note: str = "",
+    report_ref: str = "",
 ) -> str:
     """Build and save PDF investigation report. Returns file path string."""
     timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
     # Case IDs like "CR/2026:01" contain characters Windows forbids in filenames.
-    report_filename = f"Forensic_Report_{_safe_filename_part(case_id)}_{timestamp_str}.pdf"
-    report_path = REPORTS_DIR / report_filename
+    file_tag = report_ref.strip() or case_id
+    report_filename = f"Forensic_Report_{_safe_filename_part(file_tag)}_{timestamp_str}.pdf"
+    reports_dir = Path(REPORTS_DIR)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / report_filename
 
     doc = SimpleDocTemplate(
         str(report_path),
@@ -372,6 +375,25 @@ def generate_pdf_report(
         story.append(src_table)
     else:
         story.append(Paragraph("No evidence sources recorded in dossier.", body_style))
+    # DF-COC: the custody-record seal, so this exported report keeps a copy of the chain hash.
+    try:
+        from services.forensics import custody_seal
+
+        seal = custody_seal.verify_case(case_id)
+        latest = seal.get("latest") or {}
+        if seal["status"] == "NO_SEAL":
+            seal_text = (f"Custody record: {seal['events_now']} custody event(s), not sealed. "
+                         "Seal it on the Forensic integrity page to make later changes detectable.")
+        else:
+            seal_text = (f"Custody record seal: {esc(seal['status'])}. Latest seal {esc(latest.get('seal_id'))} at "
+                         f"{esc(latest.get('sealed_at'))} covers {latest.get('event_count')} event(s); chain hash "
+                         f"<font face='Courier' size=6>{esc(latest.get('chain_hash'))}</font>. "
+                         f"Events recorded since: {seal['unsealed_events'] if seal['unsealed_events'] is not None else 'n/a'}. "
+                         + esc(custody_seal.LIMITATION))
+        story.append(Spacer(1, 2 * mm))
+        story.append(Paragraph(seal_text, body_style))
+    except Exception as exc:  # a report must not fail because the seal could not be read
+        story.append(Paragraph(f"Custody record seal could not be checked: {esc(exc)}", body_style))
     story.append(Spacer(1, 4 * mm))
 
     # 3. CCTV Video Analytical Summary & Incident Activity Synopsis
@@ -604,7 +626,8 @@ def generate_pdf_report(
             story.append(Spacer(1, 2 * mm))
             story.append(_table(
                 ["Relationship", "From", "To", "Conf.", "Origin / status", "Reasoning"],
-                [[d["relation"], G.nodes[u].get("label", u), G.nodes[v].get("label", v), f"{d['confidence']:.0%}",
+                [[d["relation"], G.nodes[u].get("label", u), G.nodes[v].get("label", v),
+                  f"{d['confidence']:.0%}" if isinstance(d.get("confidence"), (int, float)) else "N/A",
                   f"{d['origin']} / {d['status']}", d["reasoning"][:220]] for u, v, d in evidential[:40]],
                 [27 * mm, 26 * mm, 26 * mm, 11 * mm, 26 * mm, 58 * mm]))
             if len(evidential) > 40:
@@ -620,7 +643,9 @@ def generate_pdf_report(
         if supports:
             story.append(_table(
                 ["Evidence", "Supports", "Conf.", "Basis"],
-                [[G.nodes[u].get("label", u), G.nodes[v].get("label", v), f"{d['confidence']:.0%}", d["reasoning"][:200]]
+                [[G.nodes[u].get("label", u), G.nodes[v].get("label", v),
+                  f"{d['confidence']:.0%}" if isinstance(d.get("confidence"), (int, float)) else "N/A",
+                  d["reasoning"][:200]]
                  for u, v, d in supports[:30]],
                 [40 * mm, 40 * mm, 12 * mm, 82 * mm]))
         else:
@@ -681,6 +706,9 @@ def generate_pdf_report(
     # 10. Investigator audit trail
     if audit_logs_df is not None and not audit_logs_df.empty:
         story.append(Paragraph("10. Investigator Audit Trail (most recent first)", section_heading))
+        if audit_scope_note:
+            story.append(Paragraph(esc(audit_scope_note), disclaimer_style))
+            story.append(Spacer(1, 2 * mm))
         audit_rows = [[
             Paragraph("Time", table_header_style),
             Paragraph("Action", table_header_style),

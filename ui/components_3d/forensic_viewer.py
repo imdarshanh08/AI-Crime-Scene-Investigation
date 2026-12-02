@@ -37,7 +37,8 @@ def _thumb_b64(path: str) -> Optional[str]:
 
         p = Path(path)
         raw = p.with_name(p.stem + "_raw" + p.suffix)
-        img = cv2.imread(str(p if p.is_file() else raw))
+        target = raw if raw.is_file() else p
+        img = cv2.imread(str(target))
         if img is None:
             return None
         h, w = img.shape[:2]
@@ -172,6 +173,10 @@ const LAYERS = {entity:"Avatars",uncertainty:"Uncertainty",trajectory:"Paths",ev
   scene_object:"Detected objects",link:"Inferred links",fov:"Camera FOV",camera:"Cameras",zone:"Floors",
   zone_border:"Floor edges",environment:"Preset environment"};
 const $ = id => document.getElementById(id);
+// Keyboard access (WCAG 2.1.1): a clickable chip or list row also works with Tab, then Enter or Space.
+function kb(el, label){ el.tabIndex = 0; el.setAttribute("role", "button"); if(label) el.setAttribute("aria-label", label);
+  el.addEventListener("keydown", ev => { if(ev.key === "Enter" || ev.key === " "){ ev.preventDefault(); el.click(); } });
+  return el; }
 let T = 0, playing = false, speed = 1, dur = Math.max(1, +D.duration || 10), mixer = null, selected = null, follow = false;
 const catOn = {OBSERVED:true,ESTIMATED:true,INFERRED:true,HYPOTHETICAL:true}, layerOn = {};
 const nodes = [], pickables = [], entities = {};
@@ -189,6 +194,13 @@ stage.appendChild(renderer.domElement);
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x070b14);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 400);
 const controls = new THREE.OrbitControls(camera, renderer.domElement);
+// The canvas can take keyboard focus: arrow keys then pan the view. The view buttons, the Events list and the
+// Inspector give the same information without a mouse.
+renderer.domElement.tabIndex = 0;
+renderer.domElement.setAttribute("role", "img");
+renderer.domElement.setAttribute("aria-label", "3D reconstruction. When focused, arrow keys pan the view. Use the view "
+  + "buttons for viewpoints and the Events list and Inspector for the same information as text.");
+controls.listenToKeyEvents(renderer.domElement);
 controls.enableDamping = true; controls.screenSpacePanning = true;
 controls.addEventListener("start", () => { follow = false; markView(null); });
 scene.add(new THREE.HemisphereLight(0xdbe4f0, 0x1e293b, 0.75));
@@ -209,7 +221,8 @@ Object.keys(CAT).forEach(k => { const s = document.createElement("span"); s.clas
   s.innerHTML = `<i class="dot" style="background:${CAT[k]}"></i>${k}`; s.title = {
    OBSERVED:"Detected in a camera at that time", ESTIMATED:"Computed from a detection (position, path, uncertainty)",
    INFERRED:"Reasoned link; route not observed", HYPOTHETICAL:"Narrative or illustrative, not evidence"}[k];
-  s.onclick = () => { catOn[k] = !catOn[k]; s.classList.toggle("off", !catOn[k]); applyVis(); }; $("cats").appendChild(s); });
+  s.onclick = () => { catOn[k] = !catOn[k]; s.classList.toggle("off", !catOn[k]); s.setAttribute("aria-pressed", String(catOn[k])); applyVis(); };
+  kb(s, k + " elements: show or hide"); s.setAttribute("aria-pressed", "true"); $("cats").appendChild(s); });
 [0.25, 0.5, 1, 2, 4].forEach(v => { const b = document.createElement("button"); b.textContent = v + "×"; if(v===1) b.classList.add("on");
   b.onclick = () => { speed = v; document.querySelectorAll("#speeds button").forEach(x => x.classList.remove("on")); b.classList.add("on"); };
   $("speeds").appendChild(b); });
@@ -220,7 +233,8 @@ function buildEvents(){
   const list = $("evlist"); list.innerHTML = "";
   EV.forEach((e, i) => { const d = document.createElement("div"); d.className = "ev"; d.dataset.i = i;
     d.innerHTML = `<span style="color:${CAT[e.epistemic]||"#94a3b8"}">●</span><span class="muted">${fmt(e.t)}</span><span>${esc(e.label)}</span>`;
-    d.onclick = () => { seek(e.t); const n = entities[e.entity_id]; if(n) select(n); }; list.appendChild(d);
+    d.onclick = () => { seek(e.t); const n = entities[e.entity_id]; if(n) select(n); };
+    kb(d, "Go to " + fmt(e.t) + ": " + e.label); list.appendChild(d);
     const tk = document.createElement("div"); tk.className = "tick"; tk.style.left = (100 * e.t / dur) + "%";
     tk.style.background = CAT[e.epistemic] || "#94a3b8"; tk.title = fmt(e.t) + " " + e.label; tk.onclick = () => seek(e.t);
     $("ticks").appendChild(tk); });
@@ -295,7 +309,8 @@ function updateEvidence(){
   let best = E.samples[0]; E.samples.forEach(s => { if(Math.abs(s.t - T) < Math.abs(best.t - T)) best = s; });
   const visible = E.segments.some(g => T >= g[0] - 0.05 && T <= g[1] + 0.05);
   const b64 = D.thumbs[best.obs_id];
-  if(b64){ img.src = "data:image/jpeg;base64," + b64; img.style.display = "block"; } else img.style.display = "none";
+  if(b64){ img.src = "data:image/jpeg;base64," + b64; img.alt = "Original evidence frame nearest the playhead, at "
+    + fmt(best.t) + " (" + best.obs_id + ")"; img.style.display = "block"; } else img.style.display = "none";
   if(b64 && best.bbox && E.image_size){ const sx = 100 / E.image_size[0], sy = 100 / E.image_size[1];
     Object.assign(box.style, {display:"block", left: best.bbox[0]*sx + "%", top: best.bbox[1]*sy + "%",
       width: (best.bbox[2]-best.bbox[0])*sx + "%", height: (best.bbox[3]-best.bbox[1])*sy + "%"}); } else box.style.display = "none";
@@ -336,7 +351,8 @@ function boot(){
         if(o.userData.trace_type === "entity") entities[o.userData.trace_id] = o; }
     });
     Object.keys(LAYERS).filter(k => types.has(k)).forEach(k => { layerOn[k] = true; const s = document.createElement("span");
-      s.className = "chip"; s.textContent = LAYERS[k]; s.onclick = () => { layerOn[k] = !layerOn[k]; s.classList.toggle("off", !layerOn[k]); applyVis(); };
+      s.className = "chip"; s.textContent = LAYERS[k]; s.onclick = () => { layerOn[k] = !layerOn[k]; s.classList.toggle("off", !layerOn[k]); s.setAttribute("aria-pressed", String(layerOn[k])); applyVis(); };
+      kb(s, LAYERS[k] + " layer: show or hide"); s.setAttribute("aria-pressed", "true");
       $("layers").appendChild(s); });
     mixer = new THREE.AnimationMixer(root);
     (gltf.animations || []).forEach(c => { const a = mixer.clipAction(c); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; a.play();

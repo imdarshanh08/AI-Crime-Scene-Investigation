@@ -27,6 +27,7 @@ import pandas as pd
 # ------------------------------------------------------------
 
 from core.config import CROSS_MODAL_DB_PATH, OUTPUT_DIR
+from storage import db_manager
 from storage.sqlite_utils import connect as sqlite_connect
 
 GRAPH_DB_PATH = CROSS_MODAL_DB_PATH
@@ -742,6 +743,12 @@ def save_cross_modal_candidates(candidates):
 
         for candidate in candidates:
 
+            if db_manager.records_span_cases(
+                candidate["source_observation"],
+                candidate["target_observation"],
+            ):
+                continue  # never propose a link between two investigations
+
             relationship_id = make_relationship_id(
                 candidate["source_observation"],
                 candidate["target_observation"],
@@ -820,10 +827,31 @@ def review_cross_modal_relationship(
     relationship_id,
     decision,
     reviewer_notes="",
+    investigation_id=None,
 ):
 
     if decision not in REVIEW_STATUSES:
         raise ValueError("Invalid review decision.")
+
+    with get_connection() as connection:
+        ends = connection.execute(
+            "SELECT source_observation, target_observation "
+            "FROM graph_relationships WHERE relationship_id = ?",
+            (relationship_id,),
+        ).fetchone()
+
+    if ends:
+        ends = [str(ends[0]), str(ends[1])]
+        if decision == "Approved" and db_manager.records_span_cases(*ends):
+            raise ValueError(
+                "A link between two different investigations cannot be approved."
+            )
+        if investigation_id is not None:
+            owners = db_manager.get_record_cases(ends)
+            if any(owners.get(end) != {investigation_id} for end in ends):
+                raise ValueError(
+                    "That relationship does not belong to the selected investigation."
+                )
 
     reviewed_at = datetime.now().strftime(
         "%Y-%m-%d %H:%M:%S"

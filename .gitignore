@@ -1,4 +1,4 @@
-﻿# Python environment
+# Python environment
 .venv/
 __pycache__/
 *.py[cod]
@@ -46,11 +46,20 @@ evidence_graph_starter/
 # Benchmark datasets (downloaded; research licences, not redistributed)
 datasets/
 
+# Local coding-agent configurations & skill packs (preserved locally only)
+.agents/
+.claude/
+AGENTS.md
+
 # Local backups, scratch scripts, model weights and tool caches
+backups/
 backup_*/
+sandbox/
 scratch/
 models/
 .ultralytics/
 
-# Generated audit fixtures (large embedded HTML)
+# Stray shell redirection artifacts and temporary audit fixtures
+) {
 tests/audit_fixtures/
+tests/fixtures/legacy_live_snapshot/*.db

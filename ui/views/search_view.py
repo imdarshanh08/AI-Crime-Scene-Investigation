@@ -34,7 +34,9 @@ def _render_evidence_preview(row):
             st.image(str(path), caption=path.name, width="stretch")
 
         elif extension in [".mp4", ".mov", ".avi", ".mkv"]:
-            st.video(str(path))
+            from ui.components import video_preview
+
+            video_preview(path)
 
         elif extension in [".wav", ".mp3", ".m4a", ".ogg", ".flac"]:
             st.audio(str(path))

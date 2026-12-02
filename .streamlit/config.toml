@@ -1,6 +1,10 @@
 [server]
 maxUploadSize = 2048
-enableXsrfProtection = false
+enableXsrfProtection = true
+
+[client]
+# Hide developer options and the Deploy button (forensic application).
+toolbarMode = "minimal"
 
 [browser]
 gatherUsageStats = false

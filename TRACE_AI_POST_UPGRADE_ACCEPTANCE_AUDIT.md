@@ -1,7 +1,7 @@
 # TRACE-AI — Post-Upgrade Independent Acceptance Audit
 
 **Audit Date:** 2026-11-27  
-**Workspace:** `C:\CrimeInvestigationAI`  
+**Workspace:** `<REPO_ROOT>`  
 **Database:** `database/investigation_master.db` (Schema Version `16`, `PRAGMA foreign_key_check` = `0` errors)  
 **Live Server:** `http://localhost:8505` (`200 ok`)  
 
@@ -21,7 +21,7 @@
 |---|---|---|---|---|---|---|---|
 | `AUD-01.1` | Fresh CCTV Intake & Hashing | `fresh_audit_cam1.mp4`, `fresh_audit_cam2.mp4` | Distinct `source_id`s, SHA-256 hashes, and case-scoped registration | Registered as `045da58c3535` (`CAM-04`) and `3650132d0d24` (`CAM-05`) under `INV-AUDIT-LIVE-2026` | **PARTIALLY VERIFIED** | `DB_SOURCES: [('045da58c3535', 'CAM-04', '045da58c353536f2'), ('3650132d0d24', 'CAM-05', '3650132d0d247700')]` | Executed via backend `register_upload()` rather than interactive desktop Chrome clicks (Chrome `DevToolsActivePort` unavailable). |
 | `AUD-01.2` | Detection, Tracking, Thumbnails & Case Isolation | `045da58c3535`, `3650132d0d24` via `yolo_detector.run_cctv_detection_tracking()` | Detections, timestamps, thumbnails, track IDs saved under exact `source_id` and `INV-AUDIT-LIVE-2026` | `8` `person` detections per video (`16` total in `INV-AUDIT-LIVE-2026`), annotated MP4s created (`annotated: True`) | **PASS** | `DB_OBS: 16`, `RECON_CCTV_EVENTS: 8`, Cytoscape thumbnails rendered for `CAM-04` and `CAM-05` | Synthetic Blender-rendered clips used for fresh human subjects. |
-| `AUD-01.3` | PDF Report References | `INV-AUDIT-LIVE-2026` sources + `16` observations | Report generated referencing fresh evidence | Generated `Forensic_Report_INV-AUDIT-LIVE-2026_20261127_081153.pdf` (`8,913` bytes) | **PASS** | `PDF_REPORT: C:\CrimeInvestigationAI\outputs\reports\Forensic_Report_INV-AUDIT-LIVE-2026_20261127_081153.pdf True 8913` | PDF text content not parsed back in this pass beyond file existence & non-zero size. |
+| `AUD-01.3` | PDF Report References | `INV-AUDIT-LIVE-2026` sources + `16` observations | Report generated referencing fresh evidence | Generated `Forensic_Report_INV-AUDIT-LIVE-2026_20261127_081153.pdf` (`8,913` bytes) | **PASS** | `PDF_REPORT: <REPO_ROOT>\outputs\reports\Forensic_Report_INV-AUDIT-LIVE-2026_20261127_081153.pdf True 8913` | PDF text content not parsed back in this pass beyond file existence & non-zero size. |
 | `AUD-01.4` | Same-Filename / Different-Content Isolation | `dup_v1/same_name_audit.mp4` vs `dup_v2/same_name_audit.mp4` | Separate `source_id`, distinct SHA-256, distinct cache keys | Both registered separately (`id1!=id2: True`, `sha1!=sha2: True`, `cache1!=cache2: True`) | **PASS** | `DUP_SAME_NAME: registered registered id1!=id2: True sha1!=sha2: True cache1!=cache2: True` | None. |
 
 ---
@@ -86,10 +86,10 @@
 
 ## 7. Screenshots, Critical Defects & Recommended Next Phase
 
-### Captured Visual Proof
-- **Platform Hub (`http://localhost:8505`):** [app_home_2.png](file:///C:/Users/Misthi/.gemini/antigravity/brain/b0387e92-83b3-4e51-a2c2-8f1b5887901f/audit_screenshots/app_home_2.png) (`558,020` bytes)
-- **Cytoscape.js Interactive Evidence Graph (`INV-AUDIT-LIVE-2026`):** [cytoscape_graph.png](file:///C:/Users/Misthi/.gemini/antigravity/brain/b0387e92-83b3-4e51-a2c2-8f1b5887901f/audit_screenshots/cytoscape_graph.png) (`580,939` bytes)
-- **Three.js WebGL Blender-Compiled 3D Reconstruction (`RECON-C05A2A38DF.glb`):** [threejs_3d_recon_real.png](file:///C:/Users/Misthi/.gemini/antigravity/brain/b0387e92-83b3-4e51-a2c2-8f1b5887901f/audit_screenshots/threejs_3d_recon_real.png) (`170,032` bytes)
+### Captured Visual Proof (Local Archive `<ARTIFACT_DIR>/audit_screenshots/`)
+- **Platform Hub (`http://localhost:8505`):** `app_home_2.png` (`558,020` bytes)
+- **Cytoscape.js Interactive Evidence Graph (`INV-AUDIT-LIVE-2026`):** `cytoscape_graph.png` (`580,939` bytes)
+- **Three.js WebGL Blender-Compiled 3D Reconstruction (`RECON-C05A2A38DF.glb`):** `threejs_3d_recon_real.png` (`170,032` bytes)
 
 ### Critical Defects & Missing Features Inventory
 1. **Duplicate Job Submission Not Blocked (`services/gatekeeper/gatekeeper.py`):** `create_job()` allows multiple concurrent `QUEUED`/`RUNNING` jobs for the same `(case_id, source_id, operation)`.

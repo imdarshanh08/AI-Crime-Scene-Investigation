@@ -12,6 +12,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from tests.helpers import isolate_real_database, restore_real_database
+
 from services.audio.acoustic_forensics import run_acoustic_forensic_audit
 from services.forensics.image_forensics import run_image_forensic_audit
 from services.reconstruction.cctv_spatial_extractor import extract_cctv_3d_events
@@ -29,7 +31,6 @@ from services.reconstruction.narrative_parser import parse_narrative_to_events
 from services.reconstruction.scene_builder import SCENE_TYPES, build_scene_config
 from services.reconstruction.voice_input import save_and_transcribe_voice_narrative
 from storage import db_manager
-from tests.helpers import isolate_real_database, restore_real_database
 
 
 def setUpModule():
@@ -180,6 +181,7 @@ class TestForensics20AndHybrid3D(unittest.TestCase):
         self.assertTrue(any(e["conflict_group"] for e in merged))
 
         rid = save_reconstruction_session(
+            investigation_id=db_manager.create_investigation("Hybrid Recon Test Case")["investigation_id"],
             title="Unit Test Hybrid Recon",
             mode="HYBRID",
             scene_type="Room",

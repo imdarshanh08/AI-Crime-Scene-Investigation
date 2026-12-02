@@ -53,16 +53,19 @@ class TestTraceAIPlatform(unittest.TestCase):
         cls.sources = db_manager.get_all_sources()
         # Find an existing video file for testing
         cls.test_video = None
+        cls.test_camera_id = "CAM-01"
         for s in cls.sources:
             if s.get("file_path") and Path(s["file_path"]).exists() and str(s["file_path"]).lower().endswith((".mp4", ".avi", ".mov", ".mkv")):
                 cls.test_video = s["file_path"]
                 cls.test_source_id = s["source_id"]
+                cls.test_camera_id = s.get("camera_id") or "CAM-01"
                 break
         if not cls.test_video:
             # Fallback to any file in uploads
             for f in Path("uploads").glob("*.mp4"):
                 cls.test_video = str(f)
                 cls.test_source_id = "test_source"
+                cls.test_camera_id = "CAM-01"
                 break
 
     def test_01_credential_masking(self):
@@ -84,7 +87,8 @@ class TestTraceAIPlatform(unittest.TestCase):
         remote_classes = resolve_target_classes("Where was the TV remote last seen?")
         self.assertIn("remote", remote_classes)
 
-        shop_classes = resolve_target_classes("Locate the missing barcode scanner")
+        self.assertEqual(resolve_target_classes("Locate the missing barcode scanner"), [])
+        shop_classes = resolve_target_classes("Locate the missing barcode scanner", allow_proxy=True)
         self.assertTrue(len(shop_classes) > 0)
 
     def test_03_find_search_and_last_appearance(self):
@@ -96,8 +100,8 @@ class TestTraceAIPlatform(unittest.TestCase):
         res = search_object_in_video(
             video_path=self.test_video,
             source_video_id=self.test_source_id,
-            camera_id="CAM-01",
-            search_query="UNITTEST_OBJECT",
+            camera_id=self.test_camera_id,
+            search_query="fire hydrant",
             environment="HOME",
             sample_every_n_frames=10,
         )
@@ -219,18 +223,18 @@ class TestTraceAIPlatform(unittest.TestCase):
         res = search_object_in_video(
             video_path=self.test_video,
             source_video_id=self.test_source_id,
-            camera_id="CAM-HOME-01",
-            search_query="UNITTEST_OBJECT",
+            camera_id=self.test_camera_id,
+            search_query="fire hydrant",
             environment="HOME",
             sample_every_n_frames=50,
         )
 
         try:
             if not res["found"]:
-                self.assertIn("No matching detection was found in the analysed CCTV footage", res["status_message"])
+                self.assertIn("matching detection was found in the analysed CCTV footage", res["status_message"])
                 self.assertIn("Not seen since CCTV recording began", res["status_message"])
                 self.assertEqual(res["total_appearances"], 0)
-                self.assertEqual(res["camera_id"], "CAM-HOME-01")
+                self.assertEqual(res["camera_id"], self.test_camera_id)
                 self.assertIn("start_sec", res)
                 self.assertIn("end_sec", res)
                 self.assertIn("frames_analyzed", res)
@@ -316,15 +320,27 @@ class TestTraceAIPlatform(unittest.TestCase):
     def test_13_camera_id_consistency_home_and_shop(self):
         """Verify camera identifier consistency across HOME (CAM-HOME-01) and SHOP (CAM-SHOP-01)."""
         from services.find.finder_engine import save_uploaded_find_video
+        import cv2
         import io
+        import numpy as np
+        import tempfile
 
-        dummy_file = io.BytesIO(b"fake video content")
-        dummy_file.name = "camera_test_feed.mp4"
+        with tempfile.TemporaryDirectory() as td:
+            mp4_path = Path(td) / "camera_test_feed.mp4"
+            writer = cv2.VideoWriter(str(mp4_path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 48))
+            for _ in range(3):
+                writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+            writer.release()
+            mp4_bytes = mp4_path.read_bytes()
 
-        rec_home = save_uploaded_find_video(dummy_file, environment="HOME")
+        dummy_home = io.BytesIO(mp4_bytes)
+        dummy_home.name = "camera_test_feed.mp4"
+        rec_home = save_uploaded_find_video(dummy_home, environment="HOME")
         self.assertEqual(rec_home["camera_id"], "CAM-HOME-01")
 
-        rec_shop = save_uploaded_find_video(dummy_file, environment="SHOP")
+        dummy_shop = io.BytesIO(mp4_bytes)
+        dummy_shop.name = "camera_test_feed.mp4"
+        rec_shop = save_uploaded_find_video(dummy_shop, environment="SHOP")
         self.assertEqual(rec_shop["camera_id"], "CAM-SHOP-01")
 
         # Clean up
@@ -348,7 +364,7 @@ class TestTraceAIPlatform(unittest.TestCase):
         res_a = search_object_in_video(
             video_path=self.test_video,
             source_video_id=self.test_source_id,
-            camera_id="CAM-HOME-01",
+            camera_id=self.test_camera_id,
             search_query="chair",
             environment="HOME",
             sample_every_n_frames=100,
@@ -356,7 +372,7 @@ class TestTraceAIPlatform(unittest.TestCase):
         res_b = search_object_in_video(
             video_path=self.test_video,
             source_video_id=self.test_source_id,
-            camera_id="CAM-HOME-01",
+            camera_id=self.test_camera_id,
             search_query="keys",
             environment="HOME",
             sample_every_n_frames=100,
@@ -372,8 +388,8 @@ class TestTraceAIPlatform(unittest.TestCase):
             self.assertIsNotNone(found_b)
             self.assertEqual(found_a["target_object_query"], "chair")
             self.assertEqual(found_b["target_object_query"], "keys")
-            self.assertEqual(found_a["camera_id"], "CAM-HOME-01")
-            self.assertEqual(found_b["camera_id"], "CAM-HOME-01")
+            self.assertEqual(found_a["camera_id"], self.test_camera_id)
+            self.assertEqual(found_b["camera_id"], self.test_camera_id)
         finally:
             with db_manager.get_db_connection() as conn:
                 conn.execute("DELETE FROM find_searches WHERE search_id IN (?, ?)", (res_a["search_id"], res_b["search_id"]))
@@ -501,12 +517,22 @@ class TestTraceAIPlatform(unittest.TestCase):
         """Verify inspecting an older search session strictly preserves original footage ID, filename, and duration without falling back to currently selected footage."""
         sess = db_manager.create_find_session("HOME", "Historical Integrity Test")
         historical_id = f"SRCH-HISTORICAL-INTEGRITY-01"
+        seeded_footage = db_manager.save_find_footage(
+            environment="HOME",
+            filename="mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
+            file_path="C:\\CrimeInvestigationAI\\outputs\\find_evidence\\home\\20261119_213417_mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
+            file_size_mb=4.2,
+            duration_sec=21.46,
+            camera_id="CAM-HOME-01",
+        )
+        hist_fid = seeded_footage["footage_id"]
+
         db_manager.record_find_search(
             search_id=historical_id,
             session_id=sess["session_id"],
             environment="HOME",
             target_object_query="backpack",
-            source_video_id="FF-HOME-20261119213417",
+            source_video_id=hist_fid,
             camera_id="CAM-HOME-01",
             total_appearances=2,
             recording_name="mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
@@ -514,7 +540,7 @@ class TestTraceAIPlatform(unittest.TestCase):
             analyzed_duration_sec=21.46,
             frames_analyzed=107,
             frames_total=536,
-            footage_id="FF-HOME-20261119213417",
+            footage_id=hist_fid,
             file_path="C:\\CrimeInvestigationAI\\outputs\\find_evidence\\home\\20261119_213417_mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
         )
 
@@ -522,7 +548,7 @@ class TestTraceAIPlatform(unittest.TestCase):
             searches = db_manager.get_find_searches(environment="HOME", exclude_test=False)
             reopened = next((s for s in searches if s["search_id"] == historical_id), None)
             self.assertIsNotNone(reopened)
-            self.assertEqual(reopened["footage_id"], "FF-HOME-20261119213417")
+            self.assertEqual(reopened["footage_id"], hist_fid)
             self.assertEqual(reopened["recording_name"], "mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4")
             self.assertAlmostEqual(reopened["duration_sec"], 21.46, delta=0.5)
 
@@ -532,6 +558,7 @@ class TestTraceAIPlatform(unittest.TestCase):
             self.assertEqual(f_rec["filename"], reopened["recording_name"])
             self.assertAlmostEqual(f_rec["duration_sec"], reopened["duration_sec"], delta=0.5)
         finally:
+            db_manager.delete_find_footage(hist_fid)
             with db_manager.get_db_connection() as conn:
                 conn.execute("DELETE FROM find_searches WHERE search_id = ?", (historical_id,))
                 conn.execute("DELETE FROM find_sessions WHERE session_id = ?", (sess["session_id"],))
@@ -1237,6 +1264,28 @@ class TestTraceAIPlatform(unittest.TestCase):
                 conn.execute("DELETE FROM protect_escalations WHERE alert_id = ?", (test_alt,))
                 conn.execute("DELETE FROM protect_alerts WHERE alert_id = ?", (test_alt,))
 
+    def test_35b_zone_intrusion_category_depends_only_on_the_given_hour(self):
+        """22:00-06:00 turns the same intrusion into a SCHEDULE_ENTRY; the hour is passed in, never read implicitly."""
+        import numpy as np
+        from services.protect.threat_engine import TemporalTracker, evaluate_security_event_multi_stage
+
+        rules = [{"rule_id": "RULE-H", "camera_id": "CAM-H", "name": "Perimeter", "rule_type": "ZONE_INTRUSION",
+                  "parameters_json": '{"zone_coords": [[50, 50], [200, 50], [200, 200], [50, 200]], "dwell_sec": 0.2}',
+                  "priority": "HIGH", "is_enabled": 1}]
+        frame = np.zeros((300, 300, 3), dtype=np.uint8) + 128
+        person = [{"class": "person", "confidence": 0.94, "bbox": [80, 80, 120, 120], "track_id": "TRK-H"}]
+        for hour, expected, other in ((14, "ZONE_INTRUSION", "SCHEDULE_ENTRY"), (23, "SCHEDULE_ENTRY", "ZONE_INTRUSION"),
+                                      (3, "SCHEDULE_ENTRY", "ZONE_INTRUSION")):
+            with self.subTest(hour=hour):
+                tracker = TemporalTracker(persistence_frames_required=3, cooldown_sec=1.0)
+                for n, ts in enumerate((0.0, 0.2, 0.4)):
+                    tracker.update_track("TRK-H", 100 + n, 100 + n, ts_sec=ts)
+                found = {e["category"] for e in evaluate_security_event_multi_stage(
+                    camera_id="CAM-H", camera_location="Gate", frame=frame, detections=person, rules=rules,
+                    ts_sec=0.5, tracker=tracker, current_hour=hour)}
+                self.assertIn(expected, found)
+                self.assertNotIn(other, found)
+
     def test_36_end_to_end_15_step_threat_assessment_workflow(self):
         """Comprehensive verification of the full 15-step Intelligent Threat Assessment, Verification & Escalation Workflow."""
         from services.protect.threat_engine import (
@@ -1282,6 +1331,7 @@ class TestTraceAIPlatform(unittest.TestCase):
                 rules=rules,
                 ts_sec=0.5,
                 tracker=tracker,
+                current_hour=14,   # daytime: 22:00-06:00 makes this a SCHEDULE_ENTRY (see test_35b)
             )
             self.assertGreaterEqual(len(verified), 1)
             evt = next(e for e in verified if e["category"] == "ZONE_INTRUSION")

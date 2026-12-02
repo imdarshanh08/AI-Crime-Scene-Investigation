@@ -80,16 +80,31 @@ class GraphEngineTests(unittest.TestCase):
             self.assertTrue(d["reasoning"])
 
     def test_associations_become_typed_edges(self):
+        # Pending AI proposals remain POSSIBLY_SAME_OBJECT (never CROSSED_CAMERA until approved)
         eg = build_evidence_graph(scenario())
-        crossed = [(u, v, d) for u, v, d in relations(eg, "CROSSED_CAMERA")]
-        self.assertEqual([(u, v) for u, v, _ in crossed],
+        self.assertEqual(relations(eg, "CROSSED_CAMERA"), [])
+        possible = [(u, v, d) for u, v, d in relations(eg, "POSSIBLY_SAME_OBJECT")]
+        self.assertEqual([(u, v) for u, v, _ in possible],
                          [("trk:srcA:CAM-01-T1-backpack", "trk:srcB:CAM-02-T7-backpack")])
-        d = crossed[0][2]
+        d = possible[0][2]
         self.assertEqual((d["origin"], d["status"], d["provenance"]), (S.ORIGIN_AI, "Pending",
                                                                       ["ASSOC-CAM-01-T1-backpack-CAM-02-T7-backpack"]))
-        # B before A -> edge reversed so it always points forward in time
-        eg = build_evidence_graph(scenario(associations=[association("srcB", "CAM-02-T7-backpack", "srcA",
-                                                                     "CAM-01-T1-backpack", order="b_before_a")]))
+        # Approved association WITHOUT verified synchronization stays POSSIBLY_SAME_OBJECT
+        data_unverified = scenario(associations=[association("srcB", "CAM-02-T7-backpack", "srcA",
+                                                             "CAM-01-T1-backpack", order="b_before_a",
+                                                             status="Approved")])
+        eg = build_evidence_graph(data_unverified)
+        self.assertEqual(relations(eg, "CROSSED_CAMERA"), [])
+        self.assertEqual([(u, v) for u, v, _ in relations(eg, "POSSIBLY_SAME_OBJECT")],
+                         [("trk:srcB:CAM-02-T7-backpack", "trk:srcA:CAM-01-T1-backpack")])
+
+        # Approved association WITH VERIFIED_SYNCHRONIZED + configured window -> CROSSED_CAMERA forward in time
+        data_verified = scenario(associations=[association("srcB", "CAM-02-T7-backpack", "srcA",
+                                                           "CAM-01-T1-backpack", order="b_before_a",
+                                                           status="Approved")])
+        for s in data_verified.sources:
+            s["sync_status"] = "VERIFIED_SYNCHRONIZED"
+        eg = build_evidence_graph(data_verified)
         self.assertEqual([(u, v) for u, v, _ in relations(eg, "CROSSED_CAMERA")],
                          [("trk:srcA:CAM-01-T1-backpack", "trk:srcB:CAM-02-T7-backpack")])
 
@@ -175,7 +190,7 @@ class AnalysisTests(unittest.TestCase):
     def test_evidence_path_uses_evidential_links(self):
         hops = A.evidence_path(self.G, "obs:a1", "obs:b2", include_structural=False)
         self.assertTrue(hops)
-        self.assertIn("CROSSED_CAMERA", [h["relation"] for h in hops])
+        self.assertIn("POSSIBLY_SAME_OBJECT", [h["relation"] for h in hops])
         self.assertEqual(A.evidence_path(self.G, "obs:a1", "obs:c1", include_structural=False), [])
 
     def test_time_windows(self):

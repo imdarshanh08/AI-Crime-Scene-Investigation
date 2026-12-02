@@ -36,7 +36,20 @@ def render() -> None:
         """
     )
 
-    st.markdown("### 🎛️ SELECT VISUAL INTELLIGENCE WORKSPACE")
+    st.markdown("### 1 · SELECT THE INVESTIGATION CASE")
+    from ui.components import case_panel
+
+    hub_case = case_panel("hub_case_pick")
+    if hub_case:
+        st.success(f"Active case: {hub_case}. INVESTIGATE shows only this case's evidence; FIND results and "
+                   "PROTECT alerts are sent to it when you choose to import them.")
+    else:
+        st.info("No case selected. INVESTIGATE needs a case; FIND (home or shop footage) and PROTECT (monitored "
+                "cameras) work without one, and ask for a case only when you send results to an investigation.")
+    st.page_link("ui/pages/evidence_upload.py", label="Upload evidence to the active case",
+                 icon=":material/folder_open:")
+
+    st.markdown("### 2 · SELECT VISUAL INTELLIGENCE WORKSPACE")
     st.caption("Choose an operational domain below. Each workspace maintains an independent processing session, database isolation, and specialized analytical workflows.")
 
     wcol1, wcol2, wcol3 = st.columns(3)
@@ -86,7 +99,7 @@ def render() -> None:
                         </p>
                     </div>
                     <div style="margin-top: 14px; font-size: 0.75rem; color: #94a3b8; font-family: 'JetBrains Mono', monospace;">
-                        • HOME & SHOP Environments<br/>
+                        • HOME environment (SHOP coming soon)<br/>
                         • Last Visible Appearance • Object Graph
                     </div>
                 </div>
@@ -145,7 +158,7 @@ def render() -> None:
                 """
                 <div style="min-height: 120px; font-size: 0.82rem; color: #94a3b8; line-height: 1.5;">
                     Specialized visual intelligence for pharmaceutical inventory audit, prescription handoff verification, restricted medication cabinet access logs, and temperature display monitoring.
-                    <div style="margin-top: 12px; font-family: monospace; color: #64748b; font-size: 0.75rem;">
+                    <div style="margin-top: 12px; font-family: monospace; color: #94a3b8; font-size: 0.75rem;">
                         MODULE: TRACE-PHARMA // RESEARCH PREVIEW
                     </div>
                 </div>
@@ -162,7 +175,7 @@ def render() -> None:
                 """
                 <div style="min-height: 120px; font-size: 0.82rem; color: #94a3b8; line-height: 1.5;">
                     Clinical & retail healthcare logistics tracking: automated medical supply shelf restocking indicators, cold-chain compliance visual audit, and emergency kit tamper alerts.
-                    <div style="margin-top: 12px; font-family: monospace; color: #64748b; font-size: 0.75rem;">
+                    <div style="margin-top: 12px; font-family: monospace; color: #94a3b8; font-size: 0.75rem;">
                         MODULE: TRACE-MED // RESEARCH PREVIEW
                     </div>
                 </div>
@@ -179,7 +192,7 @@ def render() -> None:
                 """
                 <div style="min-height: 120px; font-size: 0.82rem; color: #94a3b8; line-height: 1.5;">
                     Advanced enterprise business intelligence: customer foot-traffic heatmaps, aisle dwell-time analytics, queue length monitoring, and high-value merchandise shrink prevention.
-                    <div style="margin-top: 12px; font-family: monospace; color: #64748b; font-size: 0.75rem;">
+                    <div style="margin-top: 12px; font-family: monospace; color: #94a3b8; font-size: 0.75rem;">
                         MODULE: TRACE-RETAIL // RESEARCH PREVIEW
                     </div>
                 </div>

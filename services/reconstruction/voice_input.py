@@ -24,6 +24,7 @@ def save_and_transcribe_voice_narrative(
     audio_bytes: bytes,
     filename: str = "voice_dictation.wav",
     model_size: str = WHISPER_DEFAULT_MODEL,
+    case_id: str = "",
 ) -> Dict[str, Any]:
     """Persist original voice dictation audio and transcribe + translate with Faster-Whisper."""
     if not audio_bytes:
@@ -58,6 +59,12 @@ def save_and_transcribe_voice_narrative(
         entity_id=src_id,
         details=f"File: {out_path.name}, SHA-256: {sha[:16]}, Language: {lang}, Segments: {len(rows)}",
     )
+    try:   # custody record: an investigator narration (HYPOTHETICAL input), stored unmodified with its hash
+        from services.media.intake import record_intake
+
+        record_intake(case_id, src_id, sha, "Voice narration (3D reconstruction)", origin_ref=out_path.name)
+    except Exception:
+        pass
 
     return {
         "source_id": src_id,

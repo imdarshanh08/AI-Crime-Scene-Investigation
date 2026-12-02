@@ -6,7 +6,7 @@ Performs rigorous digital forensic analysis on video evidence:
 - Abrupt frame discontinuity & splice candidate identification
 - Compression & blur variance shifts (Laplacian energy proxy)
 - Generation of visual difference proof artifacts
-- Non-conclusive, court-admissible forensic reporting
+- Non-conclusive forensic indicator reporting (requires human review)
 """
 
 from __future__ import annotations
@@ -305,29 +305,53 @@ def run_authenticity_audit(
     video_path: str,
     source_id: str,
     investigation_id: Optional[str] = None,
+    expected_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compatibility wrapper: runs the shared Digital Forensics Core (services.forensics.examination).
 
-    Kept so older callers keep working; the legacy heuristics below this wrapper are no
-    longer used for assessments.
+    Enforces source ownership and registered path verification when ``investigation_id`` or
+    registered source metadata is present, while preserving ``expected_sha256`` checks.
     """
     from services.forensics import examination as FX
     from services.forensics.findings import ASSESSMENT_LABELS
+    from storage import db_manager, forensic_store
 
     path_obj = Path(video_path)
     if not path_obj.exists():
         raise FileNotFoundError(f"Video file not found: {video_path}")
-    exam_id = FX.submit_file(path_obj, "INVESTIGATE", source_id)
+
+    src = db_manager.get_source_by_id(source_id)
+    if src is None:
+        raise ValueError(f"Unknown evidence source '{source_id}'.")
+    if investigation_id is not None:
+        db_manager.assert_source_in_case(source_id, investigation_id)
+    reg_path = str(src.get("file_path") or "").strip()
+    if reg_path and Path(reg_path).resolve() != path_obj.resolve():
+        raise ValueError(f"File path '{video_path}' does not match registered source '{source_id}'.")
+
+    effective_expected = expected_sha256 or (str(src.get("sha256_hash") or "").strip() or None)
+    exam_id = FX.submit_file(path_obj, "INVESTIGATE", source_id, expected_sha256=effective_expected)
     FX.wait_for([exam_id], timeout=3600)
-    from storage import forensic_store
 
     ex = forensic_store.get_examination(exam_id)
     findings = forensic_store.get_findings(exam_id)
+    sig_anoms = findings[findings["strength"].isin(["moderate", "strong"])].to_dict("records") if not findings.empty else []
     return {
-        "report_id": exam_id, "exam_id": exam_id, "source_id": source_id, "file_sha256": ex["sha256_at_intake"],
-        "status": ex["assessment"], "status_label": ASSESSMENT_LABELS.get(ex["assessment"], ex["assessment"]),
-        "summary": ex["assessment_reason"], "hash_status": ex["hash_status"],
-        "anomalies": findings[findings["strength"].isin(["moderate", "strong"])].to_dict("records") if not findings.empty else [],
+        "report_id": exam_id,
+        "exam_id": exam_id,
+        "source_id": source_id,
+        "investigation_id": src.get("investigation_id"),
+        "file_sha256": ex["sha256_at_intake"],
+        "status": ex["assessment"],
+        "status_label": ASSESSMENT_LABELS.get(ex["assessment"], ex["assessment"]),
+        "summary": ex["assessment_reason"],
+        "hash_status": ex["hash_status"],
+        "total_anomalies": len(sig_anoms),
+        # No numeric authenticity score is computed: the old 100/70/40 was a relabelled assessment that read as
+        # "100% authentic". "No anomaly" does not prove a recording is genuine.
+        "authenticity_score": None,
+        "assessment_basis": "Digital Forensics Core findings (moderate or strong); no numeric authenticity score",
+        "anomalies": sig_anoms,
         "metadata": ex.get("summary", {}),
     }
 

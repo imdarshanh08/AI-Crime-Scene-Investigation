@@ -76,12 +76,15 @@ def _outcome_banner(ex: Dict[str, Any]) -> Table:
     outcome = ex.get("assessment") or "INCONCLUSIVE"
     label = ASSESSMENT_LABELS.get(outcome, outcome).upper()
     text = f"<b>{esc(label)}</b><br/>{esc(ASSESSMENT_MEANING.get(outcome, ''))}<br/><i>{esc(ex.get('assessment_reason') or '')}</i>"
+    banner_bg = OUTCOME_COLOUR.get(outcome, "#475569")
     if ex.get("hash_status") == "MISMATCH":
-        text = ("<b>FILE INTEGRITY MISMATCH - FILE DIFFERS FROM PREVIOUSLY HASHED VERSION</b><br/>"
-                "This is a hash comparison result, separate from the tampering assessment.<br/><br/>" + text)
+        banner_bg = "#b91c1c"
+        text = ("<b>FILE INTEGRITY MISMATCH — QUARANTINED / RESTRICTED</b><br/>"
+                "File differs from its previously hashed version. Do not treat as unmodified original evidence. "
+                "This integrity failure is independent of the indicator assessment below.<br/><br/>" + text)
     t = Table([[Paragraph(text, ParagraphStyle("o", parent=BODY, textColor=colors.white, fontSize=9.5, leading=13))]],
               colWidths=[180 * mm])
-    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(OUTCOME_COLOUR.get(outcome, "#475569"))),
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(banner_bg)),
                            ("PADDING", (0, 0), (-1, -1), 8)]))
     return t
 

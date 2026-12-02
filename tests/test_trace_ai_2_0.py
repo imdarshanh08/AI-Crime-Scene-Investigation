@@ -17,6 +17,8 @@ from pathlib import Path
 
 import numpy as np
 
+from tests.helpers import isolate_real_database, restore_real_database  # noqa: E402
+
 from services.audio.acoustic_forensics import (
     detect_sound_events,
     extract_audio_waveform,
@@ -50,9 +52,6 @@ from services.forensics.hypothesis_lab import (
     evaluate_evidence_for_hypothesis,
 )
 from storage import db_manager
-
-
-from tests.helpers import isolate_real_database, restore_real_database  # noqa: E402
 
 
 def setUpModule():
@@ -108,7 +107,14 @@ class TestTraceAI20(unittest.TestCase):
 
     def test_03_coverage_gaps(self):
         """Verify camera coverage gap auditing and inter-camera transit detection."""
-        res = run_coverage_gap_audit()
+        with self.assertRaises(ValueError):
+            run_coverage_gap_audit()
+        inv_id = self.sources[0].get("investigation_id") if self.sources else None
+        if not inv_id:
+            invs = db_manager.get_all_investigations()
+            inv_id = invs[0]["investigation_id"] if invs else None
+        self.assertIsNotNone(inv_id)
+        res = run_coverage_gap_audit(investigation_id=inv_id)
         self.assertIn("total_gaps", res)
         self.assertIn("camera_stats", res)
         self.assertIsInstance(res["gaps"], list)
@@ -120,6 +126,7 @@ class TestTraceAI20(unittest.TestCase):
             hypothesis_id=hyp_id,
             title="Suspect entered premises carrying backpack",
             description="Person entered through camera monitored entrance with backpack",
+            investigation_id=db_manager.get_investigations()[0]["investigation_id"],  # a case is now required
         )
         self.assertIn("hypothesis", res)
         self.assertIn("metrics", res)

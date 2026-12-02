@@ -294,30 +294,72 @@ def describe_event(rows):
 def reconstruct_events(
     observations,
     max_gap_seconds=DEFAULT_MAX_GAP_SECONDS,
-    min_observations=MIN_OBSERVATIONS
+    min_observations=MIN_OBSERVATIONS,
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
 ):
+    if authorized_source_ids is None or isinstance(authorized_source_ids, (str, bytes)):
+        raise ValueError(
+            "authorized_source_ids must be a non-empty sequence of source IDs; "
+            "unscoped global event reconstruction is forbidden."
+        )
+
+    raw_scope = list(authorized_source_ids)
+    if not raw_scope:
+        raise ValueError("authorized_source_ids cannot be empty; unscoped global event reconstruction is forbidden.")
+
+    scope_sids = []
+    for sid in raw_scope:
+        clean = str(sid).strip() if sid is not None else ""
+        if not clean or clean.lower() in {"none", "nan"}:
+            raise ValueError("authorized_source_ids contains an empty or invalid source ID.")
+        if clean not in scope_sids:
+            scope_sids.append(clean)
+    scope_set = set(scope_sids)
+
+    if investigation_id is not None:
+        from storage import db_manager
+
+        db_manager.assert_sources_in_case(scope_sids, investigation_id)
+
+    df = normalise_observations(observations)
+    if df.empty:
+        return pd.DataFrame()
+
+    obs_sources = {str(s).strip() for s in df["Source ID"].tolist()}
+    if "" in obs_sources or not obs_sources.issubset(scope_set):
+        foreign = sorted(obs_sources - scope_set)
+        raise ValueError(
+            f"Observation batch contains source IDs outside authorized scope: {foreign}"
+        )
 
     initialise_database()
 
     groups = identify_track_events(
-        observations,
+        df,
         max_gap_seconds=max_gap_seconds,
         min_observations=min_observations
     )
 
     event_records = []
+    marks = ",".join("?" * len(scope_sids))
 
     with get_connection() as connection:
 
-        # Mark old candidates inactive instead of deleting them.
-        connection.execute("""
-            UPDATE reconstructed_events
-            SET active = 0
-        """)
+        # Mark old candidates inactive strictly within the authorized source scope.
+        connection.execute(
+            f"UPDATE reconstructed_events SET active = 0 WHERE active = 1 AND source_id IN ({marks})",
+            tuple(scope_sids),
+        )
 
         for rows in groups:
 
             event = describe_event(rows)
+            if event["source_id"] not in scope_set:
+                raise ValueError(
+                    f"Reconstructed event source_id '{event['source_id']}' is outside authorized scope."
+                )
 
             connection.execute("""
                 INSERT INTO reconstructed_events (
@@ -393,67 +435,238 @@ def reconstruct_events(
 
 
 # =========================================================
+# OWNERSHIP SCOPE RESOLUTION
+# =========================================================
+
+_EVENT_COLUMNS = [
+    "event_id",
+    "event_title",
+    "event_type",
+    "source",
+    "source_id",
+    "modality",
+    "object_category",
+    "start_seconds",
+    "end_seconds",
+    "observation_count",
+    "average_confidence",
+    "event_explanation",
+    "review_status",
+    "reviewer_notes",
+    "created_at",
+    "reviewed_at",
+    "active",
+]
+
+
+def _resolve_scope(
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
+    allow_global: bool = False,
+    require_non_empty: bool = False,
+):
+    """Validate and resolve an explicit source-ID scope.
+
+    Returns ``None`` only when ``allow_global=True`` and no scope was given.
+    Otherwise returns a deduplicated list of authorized source IDs (which may be
+    empty for read operations when an empty list or source-less case is given,
+    unless ``require_non_empty=True``).
+    """
+    if authorized_source_ids is None and investigation_id is None:
+        if allow_global:
+            return None
+        raise ValueError(
+            "An explicit investigation_id or authorized_source_ids scope is required."
+        )
+
+    if authorized_source_ids is not None:
+        if isinstance(authorized_source_ids, (str, bytes)):
+            raise ValueError(
+                "authorized_source_ids must be a sequence/set of source IDs, not a string."
+            )
+        raw_scope = list(authorized_source_ids)
+        scope_sids = []
+        for sid in raw_scope:
+            clean = str(sid).strip() if sid is not None else ""
+            if not clean or clean.lower() in {"none", "nan"}:
+                raise ValueError(
+                    "authorized_source_ids contains an empty or invalid source ID."
+                )
+            if clean not in scope_sids:
+                scope_sids.append(clean)
+
+        if require_non_empty and not scope_sids:
+            raise ValueError("authorized_source_ids cannot be empty.")
+
+        if investigation_id is not None:
+            from storage import db_manager
+
+            db_manager.assert_investigation_exists(investigation_id)
+            if scope_sids:
+                db_manager.assert_sources_in_case(scope_sids, investigation_id)
+        return scope_sids
+
+    # investigation_id provided without explicit authorized_source_ids
+    from storage import db_manager
+
+    db_manager.assert_investigation_exists(investigation_id)
+    case_sources = db_manager.get_sources_for_case(investigation_id, exclude_test=False)
+    scope_sids = [
+        str(s["source_id"]).strip()
+        for s in case_sources
+        if s.get("source_id") and str(s["source_id"]).strip()
+    ]
+    if require_non_empty and not scope_sids:
+        raise ValueError(
+            f"Investigation '{investigation_id}' has no authorized sources in scope."
+        )
+    return scope_sids
+
+
+# =========================================================
 # RETRIEVE EVENTS
 # =========================================================
 
-def get_reconstructed_events(active_only=True):
+def get_reconstructed_events(
+    active_only=True,
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
+    allow_global: bool = False,
+):
+    scope_sids = _resolve_scope(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=allow_global,
+        require_non_empty=False,
+    )
+    if scope_sids is not None and not scope_sids:
+        return pd.DataFrame(columns=_EVENT_COLUMNS)
 
     initialise_database()
 
-    query = """
-        SELECT *
-        FROM reconstructed_events
-    """
-
+    clauses = []
+    params = []
     if active_only:
-        query += " WHERE active = 1"
+        clauses.append("active = 1")
+    if scope_sids is not None:
+        marks = ",".join("?" * len(scope_sids))
+        clauses.append(f"source_id IN ({marks})")
+        params.extend(scope_sids)
 
+    query = "SELECT * FROM reconstructed_events"
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
     query += " ORDER BY source_id, start_seconds"
 
     with get_connection() as connection:
-        return pd.read_sql_query(query, connection)
+        return pd.read_sql_query(query, connection, params=tuple(params))
 
 
-def get_event_observations(event_id):
+def get_event_observations(
+    event_id,
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
+    allow_global: bool = False,
+):
+    scope_sids = _resolve_scope(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=allow_global,
+        require_non_empty=False,
+    )
+    if scope_sids is not None and not scope_sids:
+        return pd.DataFrame(columns=["event_id", "observation_id"])
 
     initialise_database()
 
-    query = """
+    clauses = ["eo.event_id = ?"]
+    params = [event_id]
+    if scope_sids is not None:
+        marks = ",".join("?" * len(scope_sids))
+        clauses.append(f"re.source_id IN ({marks})")
+        params.extend(scope_sids)
+
+    query = f"""
         SELECT
             eo.event_id,
             eo.observation_id
         FROM event_observations eo
-        WHERE eo.event_id = ?
+        JOIN reconstructed_events re ON re.event_id = eo.event_id
+        WHERE {" AND ".join(clauses)}
+        ORDER BY eo.rowid
     """
 
     with get_connection() as connection:
         return pd.read_sql_query(
             query,
             connection,
-            params=(event_id,)
+            params=tuple(params),
         )
 
 
-def get_all_event_memberships(active_only=True):
+def get_all_event_memberships(
+    active_only=True,
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
+    allow_global: bool = False,
+):
     """Return (event_id, observation_id) pairs, used to wire events into the evidence graph."""
+    scope_sids = _resolve_scope(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=allow_global,
+        require_non_empty=False,
+    )
+    if scope_sids is not None and not scope_sids:
+        return pd.DataFrame(columns=["event_id", "observation_id"])
 
     initialise_database()
+
+    clauses = []
+    params = []
+    if active_only:
+        clauses.append("re.active = 1")
+    if scope_sids is not None:
+        marks = ",".join("?" * len(scope_sids))
+        clauses.append(f"re.source_id IN ({marks})")
+        params.extend(scope_sids)
 
     query = """
         SELECT eo.event_id, eo.observation_id
         FROM event_observations eo
         JOIN reconstructed_events re ON re.event_id = eo.event_id
     """
-
-    if active_only:
-        query += " WHERE re.active = 1"
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
 
     with get_connection() as connection:
-        return pd.read_sql_query(query, connection)
+        return pd.read_sql_query(query, connection, params=tuple(params))
 
 
-def deactivate_all_events():
+def deactivate_case_events(source_ids: list) -> int:
+    """Retire active candidate events belonging strictly to the given case source IDs."""
+    sids = [str(s).strip() for s in (source_ids or []) if str(s).strip()]
+    if not sids:
+        return 0
+    initialise_database()
+    marks = ",".join("?" * len(sids))
+    with get_connection() as connection:
+        cur = connection.execute(
+            f"UPDATE reconstructed_events SET active = 0 WHERE active = 1 AND source_id IN ({marks})",
+            tuple(sids),
+        )
+        connection.commit()
+        return int(cur.rowcount or 0)
+
+
+def deactivate_all_events(allow_global: bool = False):
     """Retire every active candidate event (history and reviews are kept)."""
+    if not allow_global:
+        raise ValueError("Global event deactivation requires allow_global=True; use deactivate_case_events(source_ids).")
 
     initialise_database()
 
@@ -469,7 +682,10 @@ def deactivate_all_events():
 def review_event(
     event_id,
     new_status,
-    reviewer_notes=""
+    reviewer_notes="",
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
 ):
 
     allowed_statuses = [
@@ -482,6 +698,14 @@ def review_event(
     if new_status not in allowed_statuses:
         raise ValueError("Invalid event review status.")
 
+    scope_sids = _resolve_scope(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=False,
+        require_non_empty=True,
+    )
+    scope_set = set(scope_sids)
+
     initialise_database()
 
     reviewed_at = datetime.now().isoformat(
@@ -491,13 +715,19 @@ def review_event(
     with get_connection() as connection:
 
         existing = connection.execute("""
-            SELECT review_status
+            SELECT source_id, review_status
             FROM reconstructed_events
             WHERE event_id = ?
         """, (event_id,)).fetchone()
 
         if existing is None:
             raise ValueError("Event not found.")
+
+        event_source_id = str(existing["source_id"] or "").strip()
+        if not event_source_id or event_source_id not in scope_set:
+            raise ValueError(
+                f"Event '{event_id}' does not belong to the authorized investigation scope."
+            )
 
         previous_status = existing["review_status"]
 
@@ -539,22 +769,53 @@ def review_event(
 # REVIEW HISTORY
 # =========================================================
 
-def get_event_review_history(event_id):
+def get_event_review_history(
+    event_id,
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
+    allow_global: bool = False,
+):
+    scope_sids = _resolve_scope(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=allow_global,
+        require_non_empty=False,
+    )
+    if scope_sids is not None and not scope_sids:
+        return pd.DataFrame(
+            columns=[
+                "history_id",
+                "event_id",
+                "previous_status",
+                "new_status",
+                "reviewer_notes",
+                "reviewed_at",
+            ]
+        )
 
     initialise_database()
 
-    query = """
-        SELECT *
-        FROM event_review_history
-        WHERE event_id = ?
-        ORDER BY reviewed_at DESC
+    clauses = ["h.event_id = ?"]
+    params = [event_id]
+    if scope_sids is not None:
+        marks = ",".join("?" * len(scope_sids))
+        clauses.append(f"re.source_id IN ({marks})")
+        params.extend(scope_sids)
+
+    query = f"""
+        SELECT h.*
+        FROM event_review_history h
+        JOIN reconstructed_events re ON re.event_id = h.event_id
+        WHERE {" AND ".join(clauses)}
+        ORDER BY h.reviewed_at DESC, h.history_id DESC
     """
 
     with get_connection() as connection:
         return pd.read_sql_query(
             query,
             connection,
-            params=(event_id,)
+            params=tuple(params),
         )
 
 
@@ -562,9 +823,18 @@ def get_event_review_history(event_id):
 # SUMMARY
 # =========================================================
 
-def get_event_summary():
+def get_event_summary(
+    *,
+    authorized_source_ids=None,
+    investigation_id=None,
+    allow_global: bool = False,
+):
 
-    events = get_reconstructed_events()
+    events = get_reconstructed_events(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=allow_global,
+    )
 
     if events.empty:
         return {
@@ -609,7 +879,7 @@ if __name__ == "__main__":
 
     print("\nCurrent stored events:")
 
-    events = get_reconstructed_events()
+    events = get_reconstructed_events(allow_global=True)
 
     if events.empty:
         print("No events reconstructed yet.")

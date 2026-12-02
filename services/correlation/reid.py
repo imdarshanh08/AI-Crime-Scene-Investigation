@@ -51,7 +51,8 @@ def _load(backbone: str):
         net.classifier = torch.nn.Identity()
     else:
         raise ValueError(f"Unknown backbone {backbone}")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    from services.gpu_coordinator import choose_device
+    device, _ = choose_device()
     net.eval().to(device)
     if device == "cuda":
         net.half()  # fp16 halves VRAM on the 4 GB GPU

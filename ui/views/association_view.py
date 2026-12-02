@@ -7,6 +7,8 @@ from core.config import REVIEW_STATUSES
 from services.correlation import track_association as TA
 from services.evidence_graph.schema import short_track
 from storage import db_manager
+from ui import case_scope
+from ui.state import active_investigation_id
 
 BAND_ORDER = {"Strong candidate": 0, "Needs review": 1, "Timing conflict": 2}
 
@@ -20,7 +22,7 @@ def _crop(source_id: str, track_id: str, obs: pd.DataFrame):
     return None if crop is None else crop[:, :, ::-1]  # BGR -> RGB
 
 
-def render_association_review():
+def render_association_review(case_id: str):
     st.subheader("Cross-camera associations")
     st.caption(
         "Proposals pair tracks of the same class on different cameras using an OSNet re-identification embedding, "
@@ -31,7 +33,8 @@ def render_association_review():
     if c1.button("Find associations", type="primary", key="btn_assoc_generate"):
         bar = st.progress(0.0)
         try:
-            stats = TA.generate_associations(progress=lambda f, m: bar.progress(min(f, 1.0), text=m))
+            stats = TA.generate_associations(progress=lambda f, m: bar.progress(min(f, 1.0), text=m),
+                                             investigation_id=case_id)
             st.toast(f"{stats['proposals']} proposal(s) from {stats['pairs']} candidate pair(s).")
         except FileNotFoundError as e:
             st.error(str(e))
@@ -39,7 +42,7 @@ def render_association_review():
     c2.caption("Set transit windows between cameras in Settings to turn timing into evidence. "
                "Re-running keeps your decisions.")
 
-    df = TA.get_associations()
+    df = case_scope.rows_within(TA.get_associations(), ["source_a", "source_b"], case_scope.source_ids(case_id))
     if df.empty:
         st.info("No proposals yet.")
         return
@@ -57,9 +60,9 @@ def render_association_review():
                                    f"{short_track(r['track_b'])} · {r['object_class']} · "
                                    f"{r['appearance_similarity']:.2f} · {r['band']}"
               for r in view.to_dict("records")}
-    pick = st.selectbox("Proposal", list(labels), format_func=labels.get, key="assoc_pick")
+    pick = st.selectbox("Proposal", list(labels), format_func=labels.get, key=f"assoc_pick_{case_id}")
     r = df[df["association_id"] == pick].iloc[0]
-    obs = db_manager.get_all_observations_df(modality="CCTV")
+    obs = case_scope.observations(case_id, "CCTV")
     with st.container(border=True):
         a, mid, b = st.columns([1, 2, 1])
         for col, src, trk, cam in ((a, r["source_a"], r["track_a"], r["camera_a"]), (b, r["source_b"], r["track_b"], r["camera_b"])):
@@ -87,9 +90,13 @@ def render_association_review():
                                   index=REVIEW_STATUSES.index(r["review_status"]) if r["review_status"] in REVIEW_STATUSES else 0)
             notes = s2.text_input("Reason (recorded in the audit trail)", value=r["reviewer_notes"] or "")
             if st.form_submit_button("Save decision"):
-                TA.review_association(pick, status, notes)
-                st.toast(f"Saved: {status}")
-                st.rerun()
+                try:
+                    TA.review_association(pick, status, notes, investigation_id=case_id)
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    st.toast(f"Saved: {status}")
+                    st.rerun()
 
 
 def render_transit_settings():
@@ -99,30 +106,34 @@ def render_transit_settings():
         "timing conflict; inside it, timing supports the association. Mark cameras with overlapping views so "
         "simultaneous sightings are allowed. Without an entry, 0-120 s is assumed and labelled as a default."
     )
-    cams = sorted({s["camera_id"] for s in db_manager.get_all_sources("CCTV")})
-    if len(cams) < 2:
-        st.caption("Needs at least two CCTV cameras.")
+    case_id = active_investigation_id()
+    if not case_id:
+        st.info("No active investigation selected. Select or create an investigation in Evidence Upload.")
         return
-    current = TA.get_transitions()
+    cams = case_scope.case_cameras(case_id)
+    if len(cams) < 2:
+        st.caption("Needs at least two CCTV cameras in the active investigation.")
+        return
+    current = case_scope.transitions(case_id)
     if not current.empty:
         st.dataframe(current.rename(columns={"camera_a": "Camera A", "camera_b": "Camera B", "min_seconds": "Min (s)",
                                              "max_seconds": "Max (s)", "overlapping_views": "Overlapping views",
                                              "notes": "Notes"}), hide_index=True, width="stretch")
-    with st.form("transit_form"):
+    with st.form(f"transit_form_{case_id}"):
         c = st.columns([1, 1, 1, 1, 1])
-        a = c[0].selectbox("Camera A", cams)
-        b = c[1].selectbox("Camera B", cams, index=1)
-        lo = c[2].number_input("Min (s)", 0.0, 86400.0, 0.0, 5.0)
-        hi = c[3].number_input("Max (s)", 0.0, 86400.0, 120.0, 5.0)
-        ov = c[4].checkbox("Overlapping views")
-        notes = st.text_input("Notes", placeholder="e.g. corridor, about 40 m walk")
+        a = c[0].selectbox("Camera A", cams, key=f"transit_cam_a_{case_id}")
+        b = c[1].selectbox("Camera B", cams, index=1, key=f"transit_cam_b_{case_id}")
+        lo = c[2].number_input("Min (s)", 0.0, 86400.0, 0.0, 5.0, key=f"transit_min_{case_id}")
+        hi = c[3].number_input("Max (s)", 0.0, 86400.0, 120.0, 5.0, key=f"transit_max_{case_id}")
+        ov = c[4].checkbox("Overlapping views", key=f"transit_ov_{case_id}")
+        notes = st.text_input("Notes", placeholder="e.g. corridor, about 40 m walk", key=f"transit_notes_{case_id}")
         if st.form_submit_button("Save window"):
             if a == b:
                 st.error("Choose two different cameras.")
             else:
                 try:
-                    TA.save_transition(a, b, lo, hi, ov, notes)
-                    st.toast(f"Saved {a} ↔ {b}.")
+                    TA.save_transition(a, b, lo, hi, ov, notes, investigation_id=case_id)
+                    st.toast(f"Saved {a} ↔ {b} for {case_id}.")
                     st.rerun()
-                except ValueError as e:
+                except (ValueError, RuntimeError) as e:
                     st.error(str(e))

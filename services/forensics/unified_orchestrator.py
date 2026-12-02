@@ -33,7 +33,21 @@ CONTROLLED_STATUSES = (
 )
 
 
-def _map_video_status(raw_status: str, summary: str = "") -> str:
+_SIGNIFICANT_STRENGTHS = ("moderate", "strong")
+
+
+def _significant_count(findings) -> int:
+    """Moderate or strong findings: the same rule the examination uses for its own assessment."""
+    return sum(1 for f in findings or [] if str(getattr(f, "strength", "") or "").lower() in _SIGNIFICANT_STRENGTHS)
+
+
+def _map_video_status(raw_status: str, significant_findings: int = 0) -> str:
+    """Map a video test's stored status to the gatekeeper vocabulary.
+
+    A completed test is a WARNING only when it produced a moderate or strong finding. The
+    summary text is not inspected: wording such as "0 suspicious findings" is not a warning,
+    and a real finding is not hidden by neutral wording.
+    """
     s = (raw_status or "").upper()
     if s in ("NOT_APPLICABLE", "NOT APPLICABLE", "N/A"):
         return "NOT APPLICABLE"
@@ -45,10 +59,7 @@ def _map_video_status(raw_status: str, summary: str = "") -> str:
         return "PENDING"
     if s in ("NOT_EXECUTED", "SKIPPED"):
         return "NOT EXECUTED"
-    low = (summary or "").lower()
-    if "anomal" in low or "mismatch" in low or "tamper" in low or "suspicious" in low:
-        return "WARNING"
-    return "PASS"
+    return "WARNING" if significant_findings > 0 else "PASS"
 
 
 def run_unified_forensic_examination(
@@ -61,7 +72,10 @@ def run_unified_forensic_examination(
     if not src:
         raise ValueError(f"Evidence source not found: {source_id}")
 
-    case_id = src.get("investigation_id") or "INV-2026-HQ-0941"
+    case_id = (src.get("investigation_id") or "").strip()
+    if not case_id:
+        # Never file custody or lifecycle records under a default investigation.
+        raise ValueError(f"Evidence source {source_id} is not assigned to an investigation.")
     modality = (src.get("modality") or "CCTV").upper()
     file_path = Path(src.get("file_path") or "")
 
@@ -120,12 +134,15 @@ def run_unified_forensic_examination(
             if prev and prev.get("status") == "COMPLETED":
                 exam_id_created = prev["exam_id"]
                 raw_tests = forensic_store.get_tests(prev["exam_id"])
+                stored = forensic_store.get_findings(prev["exam_id"])
+                significant = (stored[stored["strength"].astype(str).str.lower().isin(_SIGNIFICANT_STRENGTHS)]
+                               .groupby("test_key").size().to_dict() if not stored.empty else {})
                 for row in raw_tests:
                     tests.append(
                         {
                             "test_key": row["test_key"],
                             "title": row["title"],
-                            "status": _map_video_status(row["status"], row["summary"]),
+                            "status": _map_video_status(row["status"], int(significant.get(row["test_key"], 0))),
                             "summary": row["summary"],
                             "metrics": {"raw_status": row["status"], "duration_s": row["duration_s"]},
                         }
@@ -154,7 +171,7 @@ def run_unified_forensic_examination(
                 res = examination.run_tests(
                     str(file_path),
                     exam_dir,
-                    classify_audio=False,
+                    classify_audio=True,
                     verified_recording_start=src.get("recorded_start") or "",
                 )
                 sha_after = examination.sha256_file(str(file_path))
@@ -174,7 +191,7 @@ def run_unified_forensic_examination(
                         {
                             "test_key": t.test_key,
                             "title": t.title,
-                            "status": _map_video_status(t.status, t.summary),
+                            "status": _map_video_status(t.status, _significant_count(t.findings)),
                             "summary": t.summary,
                             "metrics": {"raw_status": t.status, "duration_s": t.duration_s},
                         }
@@ -192,7 +209,8 @@ def run_unified_forensic_examination(
                     "test_key": "DF_AUTH_SCREEN",
                     "title": "Container & Frame Authenticity Audit",
                     "status": "WARNING" if anom_cnt > 0 else "PASS",
-                    "summary": f"Authenticity score={auth_rep.get('authenticity_score', 100)}, anomalies={anom_cnt}",
+                    "summary": (f"{auth_rep.get('status_label') or auth_rep.get('status')}: {anom_cnt} moderate or "
+                                f"strong finding(s). No anomaly does not prove that a recording is genuine."),
                     "metrics": {"report_id": auth_rep.get("report_id"), "anomalies": anom_cnt},
                 })
             except Exception as auth_exc:
@@ -226,7 +244,7 @@ def run_unified_forensic_examination(
             try:
                 from services.forensics.coverage_analyzer import run_coverage_gap_audit
                 cov = run_coverage_gap_audit(investigation_id=case_id)
-                gap_cnt = int(cov.get("gaps_detected", 0) or 0)
+                gap_cnt = int(cov.get("total_gaps", cov.get("gaps_detected", 0)) or 0)
                 tests.append({
                     "test_key": "DF_COVERAGE_GAP",
                     "title": "Case Camera Coverage Continuity",
@@ -316,13 +334,14 @@ def run_unified_forensic_examination(
             dur = float(audit.get("duration_sec") or meta.get("duration_sec") or 0.0)
             clip_ratio = float(audit.get("clipping_ratio") or 0.0)
             discont = int(audit.get("discontinuities") or 0)
+            sr = int(meta.get("native_sample_rate") or meta.get("sample_rate") or 0)
             tests.extend(
                 [
                     {
                         "test_key": "DF_AUD_META",
                         "title": "Audio Container & Stream Parameters",
                         "status": "PASS" if audit.get("has_audio") and dur > 0 else "WARNING",
-                        "summary": f"{meta.get('sample_rate', 0)} Hz, {meta.get('channels', 0)} ch, {dur:.2f}s",
+                        "summary": f"{sr} Hz, {meta.get('channels', 0)} ch, {dur:.2f}s",
                         "metrics": meta,
                     },
                     {
@@ -362,6 +381,9 @@ def run_unified_forensic_examination(
                     "metrics": {"text_regions": len(boxes)},
                 }
             )
+            limitations.append(
+                "No OCR model is run; text_regions reflect morphological layout segmentation only."
+            )
 
         # Shared non-destructive enhancement guard & hypothesis linkage checks
         from services.forensics import enhancement_studio, hypothesis_lab
@@ -387,6 +409,39 @@ def run_unified_forensic_examination(
         )
 
         statuses = [t["status"] for t in tests]
+        sha_after = compute_sha256(file_path)
+        if not src.get("sha256_hash"):
+            tests.append({
+                "test_key": "DF_EXPECTED_HASH",
+                "title": "Expected Intake Hash Presence",
+                "status": "WARNING",
+                "summary": "Expected intake SHA-256 hash is missing from source record.",
+                "metrics": {"actual_sha256": actual_sha},
+            })
+            statuses = [t["status"] for t in tests]
+
+        if sha_after.lower() != expected_sha.lower() or sha_after.lower() != actual_sha.lower():
+            from services.gatekeeper.gatekeeper import escalate_hash_mismatch
+
+            inc = escalate_hash_mismatch(
+                source_id=source_id,
+                expected_sha256=expected_sha,
+                actual_sha256=sha_after,
+                stage="UNIFIED_POST_EXAMINATION",
+                exam_id=job_id,
+                case_id=case_id,
+                actor=actor,
+                reason="Post-examination SHA-256 mismatch detected during unified examination.",
+            )
+            tests.append({
+                "test_key": "DF02_POST_EXAM_SHA256",
+                "title": "Post-Examination SHA-256 Integrity",
+                "status": "FAIL",
+                "summary": "File SHA-256 changed during examination; evidence quarantined.",
+                "metrics": {"expected": expected_sha, "actual": sha_after, "integrity_incident": inc},
+            })
+            statuses = [t["status"] for t in tests]
+
         if "FAIL" in statuses:
             overall = "FAIL"
             target_state = "QUARANTINED"
@@ -401,7 +456,7 @@ def run_unified_forensic_examination(
             reason = "Forensic examination passed all applicable checks."
 
         transition_lifecycle(source_id, target_state, reason)
-        record_custody_event(case_id, source_id, actor, f"FORENSIC_EXAM:{overall}", sha256_after=actual_sha, details=reason)
+        record_custody_event(case_id, source_id, actor, f"FORENSIC_EXAM:{overall}", sha256_after=sha_after, details=reason)
         result = {
             "source_id": source_id,
             "case_id": case_id,

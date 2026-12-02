@@ -35,12 +35,12 @@ class ScenarioEvaluationTests(TempDatabaseCase):
             for trk, v in vectors.items():
                 sid = "s1" if trk.startswith("CAM-01") else "s2"
                 conn.execute("INSERT INTO track_embeddings VALUES (?, ?, 'osnet', 2, 2, ?, 'now')", (sid, trk, _vec(*v)))
-            # One correct association, recorded by the association service.
+            # One correct, approved association on a verified clock, recorded by the association service.
             conn.execute("""INSERT INTO track_associations (association_id, source_a, track_a, camera_a, source_b, track_b,
                 camera_b, object_class, appearance_similarity, time_order, time_gap_seconds, time_basis, transit_ok,
-                band, reasoning, created_at, updated_at) VALUES ('A1', 's1', 'CAM-01-T1-person', 'CAM-01', 's2',
-                'CAM-02-T7-person', 'CAM-02', 'person', 0.97, 'a_before_b', 45, 'anchored', 1, 'Strong candidate',
-                'test', 'now', 'now')""")
+                band, review_status, reasoning, created_at, updated_at) VALUES ('A1', 's1', 'CAM-01-T1-person', 'CAM-01', 's2',
+                'CAM-02-T7-person', 'CAM-02', 'person', 0.97, 'a_before_b', 45, 'VERIFIED_SYNCHRONIZED', 1, 'Strong candidate',
+                'Approved', 'test', 'now', 'now')""")
         for sid, trk, ident in (("s1", "CAM-01-T1-person", "red bag carrier"), ("s1", "CAM-01-T2-person", "grey hoodie"),
                                 ("s1", "CAM-01-T3-person", None),
                                 ("s2", "CAM-02-T7-person", "red bag carrier"), ("s2", "CAM-02-T8-person", "grey hoodie")):

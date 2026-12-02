@@ -1,12 +1,15 @@
 """Investigator review: decisions on AI findings and the audit trail."""
 
+import re
 from datetime import datetime
 
 import streamlit as st
 
 from storage import db_manager
+from ui import case_scope
 from ui.components import page_header
 from ui.state import (
+    active_investigation_id,
     clean_text as _clean_text,
     sync_session_from_database,
 )
@@ -20,7 +23,13 @@ def render():
         eyebrow="Review",
     )
 
-    all_obs_df = db_manager.get_all_observations_df()
+    case_id = active_investigation_id()
+    if not case_id:
+        st.info("No active investigation selected. Select or create an investigation in Evidence Upload.")
+        return
+
+    # Only this investigation's findings can be seen, edited or saved here.
+    all_obs_df = db_manager.get_all_observations_df(investigation_id=case_id)
 
     if all_obs_df.empty:
         st.info("No observations available for review.")
@@ -41,8 +50,8 @@ def render():
         show_status = rf1.multiselect("Show status", ["Pending", "Approved", "Rejected", "Flagged"],
                                       default=["Pending", "Flagged"], key="rev_status_filter")
         show_cams = rf2.multiselect("Camera / channel", sorted(all_obs_df["Camera ID"].dropna().unique()),
-                                    key="rev_cam_filter", placeholder="All")
-        show_mod = rf3.multiselect("Modality", sorted(all_obs_df["Modality"].unique()), key="rev_mod_filter",
+                                    key=f"rev_cam_filter_{case_id}", placeholder="All")
+        show_mod = rf3.multiselect("Modality", sorted(all_obs_df["Modality"].unique()), key=f"rev_mod_filter_{case_id}",
                                    placeholder="All")
         queue = all_obs_df
         if show_status:
@@ -72,15 +81,16 @@ def render():
                 ),
                 "Review Notes": st.column_config.TextColumn("Investigator Notes")
             },
-            key="investigator_table_editor"
+            key=f"investigator_table_editor_{case_id}"
         )
 
-        if st.button("Save decisions", type="primary", key="btn_save_reviews"):
+        if st.button("Save decisions", type="primary", key=f"btn_save_reviews_{case_id}"):
             updated_count = 0
             originals = all_obs_df.set_index("Observation ID")
+            owned = case_scope.observation_ids(case_id)     # checked again when saving
             for _, row in edited_df.iterrows():
                 obs_id = row["Observation ID"]
-                if obs_id not in originals.index:
+                if obs_id not in originals.index or obs_id not in owned:
                     continue
                 curr_status = _clean_text(row["Review Status"]) or "Pending"
                 curr_notes = _clean_text(row.get("Review Notes"))
@@ -98,9 +108,11 @@ def render():
             st.rerun()
 
         st.divider()
-        st.subheader("📜 Complete Forensic Audit Trail & Chain of Custody")
-        st.write("Immutable log of all investigator decisions, status updates, and cryptographic integrity checks.")
-        full_audit_df = db_manager.get_audit_logs(limit=None)
+        st.subheader("📜 Audit trail for this investigation")
+        st.write("Investigator decisions, status changes and integrity checks on this investigation's records. "
+                 "The log is an ordinary database table: it is not signed, chained or append-only.")
+        st.caption(case_scope.AUDIT_SCOPE_NOTE)
+        full_audit_df = case_scope.audit_trail(case_id)
         if not full_audit_df.empty:
             st.dataframe(
                 full_audit_df[["log_id", "timestamp", "action", "entity_type", "entity_id", "details"]],
@@ -109,9 +121,10 @@ def render():
             )
             csv_bytes = full_audit_df.to_csv(index=False).encode('utf-8')
             st.download_button(
-                label="📥 Download Formal Forensic Audit Trail (CSV)",
+                label="📥 Download this investigation's audit trail (CSV)",
                 data=csv_bytes,
-                file_name=f"Forensic_Audit_Trail_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                file_name=f"Audit_Trail_{re.sub(r'[^A-Za-z0-9._-]', '_', case_id)}_"
+                          f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
                 mime="text/csv",
                 key="btn_download_audit_trail_csv"
             )

@@ -1,7 +1,7 @@
-"""TRACE-AI 2.0: Media Authenticity & Tampering Detection Workstation.
+"""TRACE-AI: Media Authenticity & Forensic Screening View.
 
-Court-grade digital forensics analysis for video integrity, frame discontinuities,
-packet timestamp anomalies, and visual artifact proofs.
+Displays case-scoped Digital Forensics Core examination records from
+`forensic_store` without legacy Integrity Score or CLEAN/VERIFIED claims.
 """
 
 from __future__ import annotations
@@ -14,36 +14,41 @@ import pandas as pd
 import streamlit as st
 
 from services.forensics.authenticity import compute_sha256, run_authenticity_audit
-from storage.db_manager import (
-    get_all_sources,
-    get_authenticity_anomalies,
-    get_authenticity_reports,
-)
-from ui.theme import forensic_card, inject_theme, render_hero_header, status_badge, render_html
+from services.forensics.findings import ASSESSMENT_LABELS, ASSESSMENT_MEANING
+from storage import forensic_store
+from ui import case_scope
+from ui.state import active_investigation_id
+from ui.theme import forensic_card, inject_theme, render_hero_header, render_html
 
 
 def render() -> None:
     inject_theme()
     render_hero_header(
-        "MEDIA AUTHENTICITY & TAMPERING RADAR",
-        "FRAME INTEGRITY • CONTAINER PTS/DTS CONTINUITY • COMPRESSION ANOMALY DETECTION",
-        badge_text="FORENSIC INTEGRITY V2.0",
+        "MEDIA AUTHENTICITY & FORENSIC SCREENING",
+        "SHA-256 INTAKE INTEGRITY • CONTAINER PTS/DTS CONTINUITY • DIGITAL FORENSICS CORE",
+        badge_text="FORENSIC SCREENING",
     )
 
-    st.markdown(
-        """
-        > [!IMPORTANT]
-        > **Forensic Advisory Principle**: Statistical anomalies (frame repetitions, compression jumps, PTS packet gaps)
-        > indicate potential stream disruption or encoding shifts, but do **not** independently constitute conclusive legal proof
-        > of malicious tampering. All findings require investigator verification.
-        """
+    st.info(
+        "Forensic principle: File integrity (SHA-256 unchanged since intake) does not prove source "
+        "authenticity, and statistical anomalies indicate disruption or encoding shifts rather than "
+        "conclusive proof of tampering. Use **Forensic Integrity** for full 11-test examination reports."
     )
 
-    sources = get_all_sources()
-    video_sources = [s for s in sources if s.get("modality") == "CCTV" or str(s.get("file_path", "")).lower().endswith((".mp4", ".avi", ".mov", ".mkv"))]
+    case_id = active_investigation_id()
+    if not case_id:
+        st.info("No active investigation selected. Select or create an investigation in Evidence Upload.")
+        st.page_link("ui/pages/evidence_upload.py", label="Select or create investigation", icon=":material/folder_open:")
+        return
+
+    sources = case_scope.sources(case_id)
+    video_sources = [
+        s for s in sources
+        if s.get("modality") == "CCTV" or str(s.get("file_path", "")).lower().endswith((".mp4", ".avi", ".mov", ".mkv"))
+    ]
 
     if not video_sources:
-        st.warning("⚠️ No video evidence sources found in database. Please upload CCTV evidence in the Ingestion module.")
+        st.warning(f"No video evidence sources found for investigation `{case_id}`.")
         return
 
     col_ctrl1, col_ctrl2 = st.columns([3, 1])
@@ -52,65 +57,77 @@ def render() -> None:
             f"{s.get('source_name', 'Unknown')} ({s.get('camera_id', 'CAM')} - {s['source_id'][:8]})": s
             for s in video_sources
         }
-        selected_label = st.selectbox("Select Evidence Video File for Forensic Audit", list(source_options.keys()))
+        selected_label = st.selectbox(
+            "Select Evidence Video File for Forensic Screening",
+            list(source_options.keys()),
+            key=f"ma_source_pick_{case_id}",
+        )
         selected_source = source_options[selected_label]
 
     with col_ctrl2:
         st.write("")
         st.write("")
-        run_audit_btn = st.button("⚡ Run Authenticity Audit", type="primary", use_container_width=True)
+        run_audit_btn = st.button("Run Forensic Screening", type="primary", use_container_width=True, key=f"ma_run_btn_{case_id}")
 
     source_id = selected_source["source_id"]
     file_path = selected_source["file_path"]
+    expected_sha = selected_source.get("sha256_hash") or ""
 
-    # If run audit clicked
     if run_audit_btn:
-        with st.spinner("Executing container demuxing, PTS continuity check, and frame Laplacian variance analysis..."):
+        with st.spinner("Running Digital Forensics Core examination..."):
             try:
-                res = run_authenticity_audit(file_path, source_id)
-                st.success(f"Forensic audit complete! Overall Integrity Score: {res['integrity_score']}/100 ({res['status']})")
+                res = run_authenticity_audit(
+                    file_path,
+                    source_id,
+                    investigation_id=case_id,
+                    expected_sha256=expected_sha or None,
+                )
+                st.success(f"Forensic screening complete: {res.get('status_label') or res.get('status')} (Hash: {res.get('hash_status', 'UNKNOWN')})")
                 st.rerun()
             except Exception as e:
-                st.error(f"Error during forensic authenticity analysis: {e}")
+                st.error(f"Error during forensic screening: {e}")
 
-    # Check for existing reports
-    existing_reports = get_authenticity_reports(source_id=source_id)
-
-    if not existing_reports:
-        st.info("ℹ️ No previous authenticity report exists for this video. Click **Run Authenticity Audit** above to initiate analysis.")
+    exams = [
+        e for e in case_scope.examinations(case_id)
+        if str(e.get("source_id") or "") == str(source_id)
+        or (expected_sha and str(e.get("sha256_at_intake") or "") == str(expected_sha))
+    ]
+    if not exams:
+        st.info("No Digital Forensics Core examination exists yet for this video. Click **Run Forensic Screening** above.")
+        st.page_link("ui/pages/forensic_integrity.py", label="Open Forensic Integrity", icon=":material/verified_user:")
         return
 
-    latest_report = existing_reports[0]
-    report_id = latest_report["report_id"]
-    anomaly_score = float(latest_report.get("anomaly_score", 0.0))
-    integrity_score = round(max(0.0, min(100.0, (1.0 - anomaly_score) * 100.0)), 1)
-    status_label = "CLEAN / VERIFIED" if integrity_score >= 85 else ("SUSPICIOUS" if integrity_score >= 60 else "HIGH ANOMALY RISK")
-    status_variant = "success" if integrity_score >= 85 else ("warning" if integrity_score >= 60 else "danger")
+    latest = exams[0]
+    exam_id = latest["exam_id"]
+    assessment = str(latest.get("overall_assessment") or latest.get("status") or "INCONCLUSIVE")
+    status_label = ASSESSMENT_LABELS.get(assessment, assessment)
+    hash_status = str(latest.get("hash_status") or "UNKNOWN")
+    variant_map = {
+        "NO_ANOMALY_FOUND": "success",
+        "POTENTIAL_TAMPERING": "warning",
+        "HIGH_CONCERN": "danger",
+        "INCONCLUSIVE": "neutral",
+    }
+    status_variant = variant_map.get(assessment, "neutral")
 
-    # Overview Metrics Row
-    m1, m2, m3, m4, m5 = st.columns(5)
-    with m1:
-        st.metric("Integrity Score", f"{integrity_score}%", delta=f"{status_label}")
-    with m2:
-        st.metric("Duplicate Sequences", int(latest_report.get("duplicate_frames", 0)))
-    with m3:
-        st.metric("PTS Discontinuities", int(latest_report.get("pts_discontinuities", 0)))
-    with m4:
-        st.metric("Compression Shifts", int(latest_report.get("compression_shifts", 0)))
-    with m5:
-        st.metric("Frame Discontinuities", int(latest_report.get("motion_anomalies", 0)))
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Assessment", status_label)
+    m2.metric("Intake SHA-256 Status", hash_status)
+    m3.metric("Exam Status", str(latest.get("status") or "UNKNOWN"))
 
-    # Provenance Dossier Card
+    if assessment in ASSESSMENT_MEANING:
+        st.caption(ASSESSMENT_MEANING[assessment])
+
     file_sha256 = compute_sha256(file_path) if Path(file_path).exists() else "File not accessible"
     render_html(
         forensic_card(
             f"FILE FORENSIC PROVENANCE: {Path(file_path).name}",
             f"""
             <div style="font-family: monospace; font-size: 0.85rem; line-height: 1.6;">
-                <div><b>SOURCE ID:</b> {source_id} &nbsp;|&nbsp; <b>REPORT ID:</b> {report_id}</div>
-                <div><b>AUDIT TIMESTAMP:</b> {latest_report.get('created_at')} &nbsp;|&nbsp; <b>TOTAL FRAMES:</b> {latest_report.get('total_frames')}</div>
-                <div style="word-break: break-all; margin-top: 4px;"><b>SHA-256 HASH:</b> <span style="color: #38bdf8;">{file_sha256}</span></div>
-                <div style="margin-top: 6px; color: #cbd5e1;"><b>EXECUTIVE SUMMARY:</b> {latest_report.get('summary')}</div>
+                <div><b>SOURCE ID:</b> {source_id} &nbsp;|&nbsp; <b>EXAM ID:</b> {exam_id}</div>
+                <div><b>EXAMINED AT:</b> {latest.get('completed_at') or latest.get('created_at')}</div>
+                <div style="word-break: break-all; margin-top: 4px;"><b>CURRENT SHA-256:</b> <span style="color: #38bdf8;">{file_sha256}</span></div>
+                <div style="margin-top: 6px; color: #cbd5e1;"><b>SUMMARY:</b> {latest.get('summary') or latest.get('reason') or 'See Forensic Integrity for full breakdown.'}</div>
             </div>
             """,
             badge_text=status_label,
@@ -118,83 +135,21 @@ def render() -> None:
         )
     )
 
-    st.write("")
+    findings = forensic_store.findings_for_exam(exam_id) if hasattr(forensic_store, "findings_for_exam") else []
+    if findings:
+        st.subheader(f"Recorded Findings ({len(findings)})")
+        rows: List[Dict[str, Any]] = []
+        for f in findings:
+            rows.append({
+                "Test": f.get("test_key", ""),
+                "Code": f.get("code", ""),
+                "Strength": f.get("strength", ""),
+                "Message": f.get("message", ""),
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    # Load Anomaly Records
-    anomalies = get_authenticity_anomalies(report_id)
-
-    if not anomalies:
-        st.success("✅ Zero anomalies detected. Video exhibits continuous container progression and natural temporal coherence.")
-        return
-
-    st.subheader(f"Frame-Level Anomaly Timeline ({len(anomalies)} Flagged Events)")
-
-    # Filters
-    fcol1, fcol2 = st.columns([2, 2])
-    with fcol1:
-        type_options = ["ALL"] + sorted(list({a["anomaly_type"] for a in anomalies}))
-        selected_type = st.selectbox("Filter Anomaly Category", type_options)
-    with fcol2:
-        min_conf = st.slider("Minimum Confidence Threshold", 0.0, 1.0, 0.5, 0.05)
-
-    filtered = [
-        a for a in anomalies
-        if (selected_type == "ALL" or a["anomaly_type"] == selected_type)
-        and float(a.get("confidence", 0.0)) >= min_conf
-    ]
-
-    # Display Table
-    table_data = []
-    for a in filtered:
-        table_data.append({
-            "Anomaly ID": a["anomaly_id"],
-            "Timestamp": f"{float(a['timestamp_sec']):.2f}s",
-            "Frame": a["frame_idx"],
-            "Anomaly Type": a["anomaly_type"],
-            "Confidence": f"{float(a['confidence']) * 100:.0f}%",
-            "Metric Delta": a["metric_value"],
-            "Technical Explanation": a["explanation"],
-            "Has Visual Proof": "📸 YES" if a.get("preview_path") and Path(a["preview_path"]).exists() else "NO",
-        })
-
-    st.dataframe(pd.DataFrame(table_data), use_container_width=True, hide_index=True)
-
-    # Visual Proof Inspector
-    proof_items = [a for a in filtered if a.get("preview_path") and Path(a["preview_path"]).exists()]
-    if proof_items:
-        st.subheader("Visual Proof & Difference Heatmaps")
-        st.caption("Side-by-side comparison showing raw sampled frame and the computed absolute difference heatmap highlighting anomalous pixel shifts.")
-
-        inspect_labels = [
-            f"F:{p['frame_idx']} ({p['timestamp_sec']:.2f}s) - {p['anomaly_type']} [{p['anomaly_id']}]"
-            for p in proof_items
-        ]
-        chosen_inspect = st.selectbox("Select Anomaly to Inspect Visual Proof", inspect_labels)
-        chosen_idx = inspect_labels.index(chosen_inspect)
-        chosen_item = proof_items[chosen_idx]
-
-        vcol1, vcol2 = st.columns([3, 2])
-        with vcol1:
-            st.image(
-                chosen_item["preview_path"],
-                caption=f"Evidence Frame vs Difference Heatmap — Anomaly: {chosen_item['anomaly_type']}",
-                use_container_width=True,
-            )
-        with vcol2:
-            st.markdown(
-                f"""
-                ### Anomaly Forensic Breakdown
-                - **Event ID**: `{chosen_item['anomaly_id']}`
-                - **Timestamp in Stream**: `{chosen_item['timestamp_sec']:.3f}s` (Frame #{chosen_item['frame_idx']})
-                - **Classification**: `{chosen_item['anomaly_type']}`
-                - **Algorithm Confidence**: `{chosen_item['confidence'] * 100:.1f}%`
-                - **Metric Value**: `{chosen_item['metric_value']}`
-                - **Investigator Guidance**:
-                  {chosen_item['explanation']}
-                """
-            )
+    st.page_link("ui/pages/forensic_integrity.py", label="Open Full Forensic Integrity Report", icon=":material/verified_user:")
 
 
 if __name__ == "__main__":
     render()
-

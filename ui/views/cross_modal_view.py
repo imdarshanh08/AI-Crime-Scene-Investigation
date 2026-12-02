@@ -5,6 +5,7 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
+from ui import case_scope
 from services.correlation.cross_modal_correlation import (
     MAX_PROPOSALS_PER_RUN,
     RELATIONSHIP_TYPES,
@@ -23,7 +24,7 @@ from services.correlation.cross_modal_correlation import (
 # 12. STREAMLIT INTERFACE
 # ------------------------------------------------------------
 
-def render_cross_modal_correlation(observations):
+def render_cross_modal_correlation(observations, case_id):
 
     initialise_correlation_database()
 
@@ -129,17 +130,17 @@ def render_cross_modal_correlation(observations):
     st.divider()
     st.subheader("Cross-Modal Relationship Dashboard")
 
-    relationships = get_cross_modal_relationships()
+    relationship_df = case_scope.rows_within(
+        pd.DataFrame(get_cross_modal_relationships()),
+        ["source_observation", "target_observation"],
+        case_scope.observation_ids(case_id),
+    )
 
-    if not relationships:
+    if relationship_df.empty:
         st.info(
             "No cross-modal relationships have been generated yet."
         )
         return
-
-    relationship_df = pd.DataFrame(
-        relationships
-    )
 
     total = len(relationship_df)
 
@@ -244,7 +245,7 @@ def render_cross_modal_correlation(observations):
     selected_label = st.selectbox(
         "Select a relationship",
         list(relationship_options.keys()),
-        key="cross_modal_selected_relationship",
+        key=f"cross_modal_selected_relationship_{case_id}",
     )
 
     selected_id = relationship_options[
@@ -294,9 +295,11 @@ def render_cross_modal_correlation(observations):
     st.divider()
     st.subheader("Investigator Verification")
 
-    reviewer = st.text_input(
+    reviewer = case_scope.case_draft(
+        st.text_input,
         "Investigator / reviewer",
-        key="cross_modal_reviewer",
+        case_id,
+        "cross_modal_reviewer",
     )
 
     decision = st.selectbox(
@@ -305,12 +308,14 @@ def render_cross_modal_correlation(observations):
         index=REVIEW_STATUSES.index(
             str(selected["status"])
         ),
-        key="cross_modal_decision",
+        key=f"cross_modal_decision_{case_id}",
     )
 
-    notes = st.text_area(
+    notes = case_scope.case_draft(
+        st.text_area,
         "Investigator notes",
-        key="cross_modal_review_notes",
+        case_id,
+        "cross_modal_review_notes",
     )
 
     if st.button(
@@ -337,6 +342,7 @@ def render_cross_modal_correlation(observations):
                     selected_id,
                     decision,
                     complete_notes,
+                    investigation_id=case_id,
                 )
 
                 if changed:

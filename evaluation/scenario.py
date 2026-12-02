@@ -80,7 +80,11 @@ def run(save: bool = True) -> Dict[str, Any]:
     }
 
     # ------------------------------------------------------------ evidence graph
-    eg = build_evidence_graph(load_case_data())
+    case_ids = {s.get("investigation_id") for s in sources if s.get("investigation_id")}
+    if len(case_ids) == 1:
+        eg = build_evidence_graph(load_case_data(investigation_id=next(iter(case_ids))))
+    else:
+        eg = build_evidence_graph(load_case_data(allow_global=True))
     G = eg.graph
     predicted, directions = set(), []
     first_seen = {}

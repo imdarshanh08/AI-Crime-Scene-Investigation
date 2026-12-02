@@ -179,9 +179,13 @@ def detect_sound_events(
     waveform: np.ndarray,
     sr: int,
     source_id: str,
-    investigation_id: str = "INV-2026-HQ-0941",
+    investigation_id: str = "",
 ) -> List[Dict[str, Any]]:
-    """Perform frame-wise acoustic signal processing to detect forensic sound events."""
+    """Perform frame-wise acoustic signal processing to detect forensic sound events.
+
+    Nothing is saved here. Events carry ``investigation_id`` as given (empty when the caller has
+    no case); ``run_acoustic_forensic_audit`` saves them under the source's investigation.
+    """
     events: List[Dict[str, Any]] = []
     if len(waveform) < sr * 0.2:
         return events
@@ -226,11 +230,12 @@ def detect_sound_events(
         "start_sec": 0.0,
         "end_sec": round(duration, 2),
         "event_label": "AMBIENT_NOISE_FLOOR",
-        "confidence": 0.95,
+        "confidence": None,
+        "confidence_status": "NOT_APPLICABLE",
         "is_impulse": 0,
         "spectral_summary": f"Mean RMS: {mean_rms:.4f}, Noise Floor: {noise_floor_db:.1f} dBFS, Centroid: {float(np.mean(centroids)):.0f} Hz",
-        "review_status": "Approved",
-        "reviewer_notes": "Automated baseline acoustic noise environment",
+        "review_status": "Pending",
+        "reviewer_notes": "Baseline acoustic noise environment (requires investigator review)",
     })
 
     # Peak & transient detection
@@ -259,32 +264,28 @@ def detect_sound_events(
             avg_zcr = float(np.mean(zcr[start_frame:end_frame]))
             rise_time_ms = (peak_idx - start_frame) * 25.0
 
-            # Classification heuristics
+            # Classification heuristics: fixed thresholds on measured rise time, peak-to-mean ratio,
+            # spectral centroid and zero-crossing rate. The labels are candidates from these rules;
+            # the rules were never validated, so no confidence is reported for them (the values
+            # 0.65-0.82 that used to be attached per label were invented).
             label = "UNCLASSIFIED_ACOUSTIC_TRANSIENT"
             is_impulse = 0
-            conf = 0.65
 
             if rise_time_ms <= 25.0 and peak_val / (mean_rms + 1e-5) > 6.0 and event_dur < 0.4:
                 # Impulse characteristic
                 is_impulse = 1
                 if avg_centroid > 2800:
                     label = "GLASS_BREAK_OR_SHATTER_CANDIDATE"
-                    conf = 0.78
                 elif avg_centroid < 1200:
                     label = "GUNSHOT_OR_HIGH_ENERGY_IMPULSE_CANDIDATE"
-                    conf = 0.75
                 else:
                     label = "IMPACT_OR_PERCUSSIVE_STRIKE"
-                    conf = 0.72
             elif avg_centroid < 350 and event_dur > 0.3:
                 label = "DOOR_OR_HEAVY_MECHANICAL_CLOSURE"
-                conf = 0.70
             elif avg_centroid > 2400 and avg_zcr > 0.25 and event_dur > 0.8:
                 label = "ALARM_OR_SIREN_TONAL_EVENT"
-                conf = 0.82
             elif 100 < avg_centroid < 600 and event_dur < 0.3:
                 label = "FOOTSTEP_THUD_CANDIDATE"
-                conf = 0.68
 
             events.append({
                 "event_id": f"AC-{source_id[:6]}-{event_counter:03d}",
@@ -293,7 +294,8 @@ def detect_sound_events(
                 "start_sec": start_sec,
                 "end_sec": end_sec,
                 "event_label": label,
-                "confidence": round(conf, 2),
+                "confidence": None,
+                "confidence_status": "NOT_MEASURED_RULE_BASED_LABEL",
                 "is_impulse": is_impulse,
                 "spectral_summary": (
                     f"Peak RMS: {peak_val:.3f}, Rise: {rise_time_ms:.1f}ms, "
@@ -312,9 +314,20 @@ def detect_sound_events(
 def run_acoustic_forensic_audit(
     media_path: str,
     source_id: str,
-    investigation_id: str = "INV-2026-HQ-0941",
+    investigation_id: str = "",
 ) -> Dict[str, Any]:
     """Execute complete acoustic forensic pipeline on media evidence."""
+    from storage import db_manager as _db
+
+    src = _db.get_source_by_id(source_id)
+    if src is None:
+        raise ValueError(f"Unknown evidence source '{source_id}'.")
+    src_case = str(src.get("investigation_id") or "").strip()
+    if not src_case:
+        raise ValueError(f"Source '{source_id}' has no investigation ownership.")
+    if investigation_id:
+        _db.assert_source_in_case(source_id, investigation_id)
+    investigation_id = src_case
     audio_meta = extract_audio_metadata(media_path)
     waveform, sr = extract_audio_waveform(media_path, target_sr=16000)
 

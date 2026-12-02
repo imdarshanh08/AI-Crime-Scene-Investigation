@@ -1,7 +1,7 @@
 # TRACE-AI — Final Acceptance Audit (Post-Closure)
 
 **Date:** 2026-11-27  
-**Workspace:** `C:\CrimeInvestigationAI`  
+**Workspace:** `<REPO_ROOT>`  
 **Database:** `database/investigation_master.db` (Schema Version `16`, `PRAGMA foreign_key_check` = `0` errors)  
 **Regression & Closure Suite:** `54` tests across `7` test modules (`tests.test_closure_acceptance`, `tests.test_master_upgrade`, `tests.test_forensics_2_0_and_3d`, `tests.test_storage`, `tests.test_evidence_graph`, `tests.test_reconstruction_and_reports`, `tests.test_trace_ai_2_0`) — **54/54 OK in 15.042s**  
 **Live Server:** `http://localhost:8505` (running updated code)
@@ -38,7 +38,7 @@
 ---
 
 ## 3. Environmental Limitations Disclosed
-1. **Desktop Chrome Remote Debugging (`DevToolsActivePort`) Unavailable:** Interactive mouse/keyboard click-through via the `browser` subagent could not attach to a live Chrome DevTools socket (`ENOENT` on `DevToolsActivePort`). Visual rendering was verified instead via headless Chrome (`--headless=new --enable-webgl --use-gl=angle --use-angle=d3d11`) capturing [app_home_2.png](file:///C:/Users/Misthi/.gemini/antigravity/brain/b0387e92-83b3-4e51-a2c2-8f1b5887901f/audit_screenshots/app_home_2.png), [cytoscape_graph.png](file:///C:/Users/Misthi/.gemini/antigravity/brain/b0387e92-83b3-4e51-a2c2-8f1b5887901f/audit_screenshots/cytoscape_graph.png), and [threejs_3d_recon_real.png](file:///C:/Users/Misthi/.gemini/antigravity/brain/b0387e92-83b3-4e51-a2c2-8f1b5887901f/audit_screenshots/threejs_3d_recon_real.png).
+1. **Desktop Chrome Remote Debugging (`DevToolsActivePort`) Unavailable:** Interactive mouse/keyboard click-through via the `browser` subagent could not attach to a live Chrome DevTools socket (`ENOENT` on `DevToolsActivePort`). Visual rendering was verified instead via headless Chrome (`--headless=new --enable-webgl --use-gl=angle --use-angle=d3d11`) capturing `app_home_2.png`, `cytoscape_graph.png`, and `threejs_3d_recon_real.png` (stored in local session `<ARTIFACT_DIR>/audit_screenshots/`).
 2. **No Physical RTSP Camera Hardware:** Multi-camera live RTSP hardware testing (`FIN-09`) remains `NOT EXECUTED` until physical or local RTSP test streams are attached.
 
 ---

@@ -23,11 +23,22 @@ CSS = """
   --accent-glow: 0 0 16px rgba(56, 189, 248, 0.25);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #94a3b8;   /* 6.98:1 on panels; #64748b was 3.76:1 (WCAG AA needs 4.5:1) */
   --status-ok: #10b981;
   --status-warn: #f59e0b;
   --status-bad: #ef4444;
 }
+
+/* Web Interface Guidelines (2026-11-30 review): dark colour scheme for native controls and scrollbars, a visible
+   keyboard focus ring on every interactive element, tabular figures for numbers. */
+:root { color-scheme: dark; }
+a:focus-visible, button:focus-visible, [role="button"]:focus-visible, [role="tab"]:focus-visible,
+input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible,
+[data-testid="stSidebarNav"] a:focus-visible {
+  outline: 2px solid #38bdf8 !important;
+  outline-offset: 2px !important;
+}
+[data-testid="stMetricValue"], [data-testid="stDataFrame"], .stDataFrame, table { font-variant-numeric: tabular-nums; }
 
 /* Background & Body */
 html, body, .stApp, [data-testid="stAppViewContainer"] {
@@ -49,7 +60,8 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
 
 /* Main Container */
 .main .block-container, [data-testid="stMainBlockContainer"] {
-  padding-top: 1.2rem;
+  /* Clear Streamlit's fixed header: at 1.2rem the HUD bar sat under it and only its bottom border showed. */
+  padding-top: 4rem;
   padding-bottom: 3rem;
   max-width: 1440px;
 }
@@ -82,7 +94,10 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
   border-radius: 50%;
   background: var(--status-ok);
   box-shadow: 0 0 8px var(--status-ok);
-  animation: pulse-glow 2s infinite ease-in-out;
+  animation: pulse-glow 2s ease-in-out 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 @keyframes pulse-glow {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -118,7 +133,7 @@ h3 { font-size: 1.05rem !important; color: #cbd5e1; }
 [data-testid="stSidebarNav"] a {
   border-radius: 6px;
   margin: 2px 8px;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
 [data-testid="stSidebarNav"] a:hover {
   background: rgba(56, 189, 248, 0.1) !important;
@@ -171,7 +186,7 @@ h3 { font-size: 1.05rem !important; color: #cbd5e1; }
   font-size: 0.88rem;
   font-weight: 600;
   border-radius: 6px 6px 0 0;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
 .stTabs [data-baseweb="tab"]:hover {
   color: var(--accent-cyan);
@@ -188,7 +203,7 @@ h3 { font-size: 1.05rem !important; color: #cbd5e1; }
   border-radius: 8px !important;
   font-weight: 600 !important;
   letter-spacing: 0.02em !important;
-  transition: all 0.2s ease !important;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease !important;
   border: 1px solid var(--border-cyan) !important;
 }
 .stButton > button[kind="primary"], .stDownloadButton > button[kind="primary"] {
@@ -294,7 +309,7 @@ code, pre {
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 12px 14px;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }
 .flow .step:hover {
   border-color: var(--border-cyan);
@@ -365,6 +380,7 @@ def render_html(html_str: str) -> None:
 
 
 def status_badge(text: str, variant: str = "neutral") -> str:
+    from html import escape as _esc
     color_map = {
         "success": ("#065f46", "#10b981", "#34d399"),
         "warning": ("#78350f", "#f59e0b", "#fbbf24"),
@@ -373,7 +389,7 @@ def status_badge(text: str, variant: str = "neutral") -> str:
         "neutral": ("#1e293b", "#64748b", "#94a3b8"),
     }
     bg, border, fg = color_map.get(variant, color_map["neutral"])
-    return f"""<span style="display:inline-block; padding: 3px 10px; border-radius: 6px; background: {bg}; border: 1px solid {border}; color: {fg}; font-size: 0.75rem; font-weight: 700; font-family: 'JetBrains Mono', monospace; text-transform: uppercase; letter-spacing: 0.05em;">{text}</span>"""
+    return f"""<span style="display:inline-block; padding: 3px 10px; border-radius: 6px; background: {bg}; border: 1px solid {border}; color: {fg}; font-size: 0.75rem; font-weight: 700; font-family: 'JetBrains Mono', monospace; text-transform: uppercase; letter-spacing: 0.05em;">{_esc(str(text))}</span>"""
 
 
 def forensic_card(title: str, content_html: str, badge_text: str | None = None, badge_type: str = "neutral") -> str:

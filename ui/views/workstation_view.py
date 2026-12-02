@@ -22,12 +22,18 @@ EVIDENCE_FRAMES_DIR = ROOT / "outputs" / "evidence_frames"
 
 def render_trace_ai_workstation():
     """Render the dual-pane TRACE-AI Forensic Workstation."""
+    from ui.state import active_investigation_id
 
-    all_obs_df = db_manager.get_all_observations_df()
-    cctv_sources = db_manager.get_all_sources("CCTV")
+    active_case_id = active_investigation_id()
+    if not active_case_id:
+        st.info("No active investigation selected. Select or create an investigation in Evidence Upload to launch the TRACE-AI Workstation.")
+        return
+
+    all_obs_df = db_manager.get_all_observations_df(investigation_id=active_case_id)
+    cctv_sources = db_manager.get_sources_for_case(active_case_id, modality="CCTV", exclude_test=True)
 
     if not cctv_sources and all_obs_df.empty:
-        st.info("No CCTV footage or evidence recorded yet. Please load sample videos or upload recordings to launch the TRACE-AI Workstation.")
+        st.info(f"No CCTV footage or evidence recorded for investigation `{active_case_id}` yet. Please upload recordings to launch the TRACE-AI Workstation.")
         return
 
     # Two Main Columns: Left = Multi-Camera Matrix, Right = Evidence Graph & Incident Flow
@@ -55,7 +61,7 @@ def render_trace_ai_workstation():
                 list(cam_labels.keys()),
                 default=list(cam_labels.keys())[:4],
                 max_selections=4,
-                key="trace_grid_cameras"
+                key=f"trace_grid_cameras_{active_case_id}"
             )
             display_cams = [cam_labels[c] for c in chosen]
         else:
@@ -100,10 +106,12 @@ def render_trace_ai_workstation():
                             meta = media_processor.get_video_metadata(src["file_path"])
                             t_path = meta.get("thumbnail_path")
                             if t_path and Path(t_path).is_file():
-                                st.image(t_path, width="stretch")
+                                st.image(t_path, width="stretch", caption=f"First frame of {src.get('source_name', 'the recording')}")
                             elif Path(src["file_path"]).suffix.lower() == ".mp4" and Path(src["file_path"]).is_file():
                                 # Pass the path so Streamlit streams the file instead of loading it all into memory.
-                                st.video(src["file_path"])
+                                from ui.components import video_preview
+
+                                video_preview(src["file_path"])
                             else:
                                 st.info(f"{cam_id} Video Stream")
 
@@ -119,7 +127,7 @@ def render_trace_ai_workstation():
         with st.spinner("Synthesizing Graph..."):
             from ui.state import get_evidence_graph
 
-            eg = get_evidence_graph()
+            eg = get_evidence_graph(investigation_id=active_case_id)
             shown_sources = {c["source_id"] for c in display_cams}
             ws_nodes = {n for n, d in eg.graph.nodes(data=True)
                         if d["type"] != S.OBSERVATION and (d.get("source_id") in shown_sources
@@ -157,7 +165,7 @@ def render_trace_ai_workstation():
                         <span style="color: {icon_color}; margin-right: 8px;">●</span>
                         <span style="color: #38bdf8; font-weight: bold; width: 75px;">{html.escape(str(item['time']))}</span>
                         <span style="color: #f1f5f9; flex-grow: 1;">{html.escape(str(item['desc']))}</span>
-                        <span style="color: #64748b; font-size: 11px;">[{html.escape(str(item['status']))}]</span>
+                        <span style="color: #94a3b8; font-size: 11px;">[{html.escape(str(item['status']))}]</span>
                     </div>
                     """, unsafe_allow_html=True)
             else:
@@ -168,7 +176,8 @@ def render_trace_ai_workstation():
 
         if not all_obs_df.empty:
             obs_dict = {f"{r['Object']} ({r['Camera ID']} @ {r['Timestamp']}) [{str(r['Observation ID'])[:8]}]": r for _, r in all_obs_df.iterrows()}
-            selected_key = st.selectbox("Target Observation", list(obs_dict.keys()), key="ws_target_obs", label_visibility="collapsed")
+            selected_key = st.selectbox("Target Observation", list(obs_dict.keys()), key=f"ws_target_obs_{active_case_id}",
+                                        label_visibility="collapsed")
             target_item = obs_dict[selected_key]
             conf_val = target_item.get("Confidence")
             # No invented fallback: show N/A when the model gave no confidence.

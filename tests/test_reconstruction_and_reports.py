@@ -46,7 +46,7 @@ class QueryTests(unittest.TestCase):
         r = answer_question("Show everything related to the backpack on CAM-01", self.eg)
         found_by = {row["Found by"] for row in r.timeline}
         self.assertIn("Direct match", found_by)
-        self.assertTrue(any(f.startswith(("CROSSED_CAMERA", "SUPPORTS", "HEARD_DURING")) for f in found_by))
+        self.assertTrue(any(f.startswith(("POSSIBLY_SAME_OBJECT", "CROSSED_CAMERA", "SUPPORTS", "HEARD_DURING")) for f in found_by))
         self.assertTrue(all(row["Evidence status"] for row in r.timeline))
 
     def test_multi_hop_identity_chain(self):

@@ -46,19 +46,32 @@ class EvidenceStance:
     verified: bool = False
 
 
+def _link_id(hypothesis_id: str, kind: str, evidence_id: str) -> str:
+    """One link per (hypothesis, evidence item): never shared between hypotheses or truncated."""
+    import hashlib
+
+    digest = hashlib.sha256(f"{hypothesis_id}|{kind}|{evidence_id}".encode("utf-8")).hexdigest()[:16].upper()
+    return f"LNK-{kind}-{digest}"
+
+
 def evaluate_evidence_for_hypothesis(
     hypothesis_id: str,
     title: str,
     description: str,
+    investigation_id: str,
 ) -> List[EvidenceStance]:
-    """Scan case observations, acoustics, and documents to evaluate evidentiary stance."""
+    """Scan one investigation's observations and acoustic events to evaluate evidentiary stance."""
+    if not investigation_id:
+        raise ValueError("A hypothesis is evaluated only against one investigation's evidence.")
     stances: List[EvidenceStance] = []
     text_corpus = f"{title} {description}".lower()
     keywords = set(re.findall(r"\b[a-z]{3,}\b", text_corpus))
 
-    # 1. Evaluate Visual Observations
+    # 1. Evaluate Visual Observations (this investigation only)
     with get_db_connection() as conn:
-        obs_rows = conn.execute("SELECT * FROM observations").fetchall()
+        obs_rows = conn.execute(
+            "SELECT o.* FROM observations o JOIN evidence_sources s ON s.source_id = o.source_id "
+            "WHERE s.investigation_id = ?", (investigation_id,)).fetchall()
 
     for r in obs_rows:
         row = dict(r)
@@ -82,7 +95,7 @@ def evaluate_evidence_for_hypothesis(
 
             stances.append(
                 EvidenceStance(
-                    link_id=f"LNK-OBS-{obs_id[:8]}",
+                    link_id=_link_id(hypothesis_id, "OBS", obs_id),
                     hypothesis_id=hypothesis_id,
                     evidence_id=obs_id,
                     evidence_type="CCTV_OBSERVATION",
@@ -93,7 +106,7 @@ def evaluate_evidence_for_hypothesis(
             )
 
     # 2. Evaluate Acoustic Events
-    ac_events = get_acoustic_events()
+    ac_events = get_acoustic_events(investigation_id=investigation_id)
     for ev in ac_events:
         ev_id = str(ev["event_id"])
         ev_label = str(ev.get("event_label", "")).lower()
@@ -105,7 +118,7 @@ def evaluate_evidence_for_hypothesis(
             rel = min(1.0, 0.5 + 0.2 * len(ac_matches))
             stances.append(
                 EvidenceStance(
-                    link_id=f"LNK-AC-{ev_id[:8]}",
+                    link_id=_link_id(hypothesis_id, "AC", ev_id),
                     hypothesis_id=hypothesis_id,
                     evidence_id=ev_id,
                     evidence_type="ACOUSTIC_EVENT",
@@ -115,24 +128,10 @@ def evaluate_evidence_for_hypothesis(
                 )
             )
 
-    # 3. Check for Missing Expected Evidence
-    # If hypothesis mentions an entry point or specific camera but no observations exist there
-    if "main door" in text_corpus or "entrance" in text_corpus:
-        # Check if CAM-01 has person sightings
-        cam1_persons = [dict(r) for r in obs_rows if r["camera_id"] == "CAM-01" and r["object_class"] == "person"]
-        if not cam1_persons:
-            stances.append(
-                EvidenceStance(
-                    link_id=f"LNK-EXP-{hypothesis_id[:6]}-M1",
-                    hypothesis_id=hypothesis_id,
-                    evidence_id="EXPECTED-CAM-01-ENTRY",
-                    evidence_type="MISSING_EXPECTED",
-                    stance="MISSING_EXPECTED",
-                    relevance_score=0.85,
-                    explanation="Absence of recorded person detections at Primary Entrance (CAM-01) during incident interval weakens the main entrance transit premise.",
-                )
-            )
-
+    # A "missing expected evidence" rule used to fire whenever the text mentioned a main door or
+    # entrance and no person was seen on a camera named CAM-01, with a fixed relevance of 0.85.
+    # It was written for one demonstration case and invented counter-evidence for every other
+    # case, so it was removed. Missing evidence should come from the coverage analysis instead.
     return stances
 
 
@@ -168,14 +167,26 @@ def add_and_evaluate_hypothesis(
     title: str,
     description: str,
     author: str = "Lead Investigator",
-    investigation_id: str = "INV-2026-HQ-0941",
+    investigation_id: str = "",
 ) -> Dict[str, Any]:
     """Formulate hypothesis, run automated stance evaluation, and persist evidence links."""
+    from storage.db_manager import get_investigation
+
+    investigation_id = (investigation_id or "").strip()
+    if not investigation_id or not get_investigation(investigation_id):
+        raise ValueError("Select an existing investigation before registering a hypothesis.")
+    hypothesis_id = (hypothesis_id or "").strip()
+    if not hypothesis_id:
+        raise ValueError("A hypothesis needs an ID.")
+    if any(h["hypothesis_id"] == hypothesis_id for h in get_hypotheses()):
+        # The table replaces rows by ID, so reusing an ID would overwrite another hypothesis.
+        raise ValueError(f"Hypothesis ID {hypothesis_id} is already used; choose another ID.")
+
     # 1. Create Hypothesis record in SQLite
     hyp_rec = create_hypothesis(hypothesis_id, title, description, author, investigation_id)
 
     # 2. Evaluate Stance
-    stances = evaluate_evidence_for_hypothesis(hypothesis_id, title, description)
+    stances = evaluate_evidence_for_hypothesis(hypothesis_id, title, description, investigation_id)
 
     # 3. Persist links
     for st in stances:

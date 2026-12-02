@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from core.provenance import ESTIMATED, HYPOTHETICAL, INFERRED, OBSERVED, EPISTEMIC_CLASSES as CATEGORIES, normalize_epistemic_class
 from core.timebase import Timebase
 from services.reconstruction import calibration as CAL
 from storage import db_manager
@@ -41,8 +42,7 @@ ZONE_SPACING = 3.0
 QUALITY_RIGGED = {"draft": 0, "standard": 6, "high": 12}
 QUALITIES = tuple(QUALITY_RIGGED)
 
-OBSERVED, ESTIMATED, INFERRED, HYPOTHETICAL = "OBSERVED", "ESTIMATED", "INFERRED", "HYPOTHETICAL"
-CATEGORIES = (OBSERVED, ESTIMATED, INFERRED, HYPOTHETICAL)
+# Epistemic constants imported from core.provenance above.
 PERSON_CLASSES = {"person"}
 VEHICLE_CLASSES = {"car", "truck", "bus", "motorcycle", "bicycle"}
 # Placeholder footprint (w, d, h in m) for detected static objects. Generic sizes: the real
@@ -121,6 +121,51 @@ class _Projector:
         return x + z["origin"][0], y + z["origin"][1], r
 
 
+def usable_calibrations(sources: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Calibrations that may be applied to these sources.
+
+    Calibrations are stored per camera ID, so one recorded for another investigation's source
+    must not be applied just because the camera IDs match.
+    """
+    return _calibration_decisions(sources)[0]
+
+
+def _resolution_mismatch(cal: Dict[str, Any], sources: List[Dict[str, Any]]) -> str:
+    """A homography is in pixels of the image it was measured on; another resolution makes it wrong (KI-05)."""
+    cw, ch = int(cal.get("image_width") or 0), int(cal.get("image_height") or 0)
+    if not (cw and ch):
+        return ""
+    for s in sources:
+        if s.get("camera_id") != cal.get("camera_id"):
+            continue
+        sw, sh = int(s.get("width") or 0), int(s.get("height") or 0)
+        if sw and sh and (sw, sh) != (cw, ch):
+            return (f"calibrated on a {cw}x{ch} image, but {s.get('source_name') or s.get('source_id')} is {sw}x{sh}; "
+                    "recalibrate on this recording")
+    return ""
+
+
+def _calibration_decisions(sources: List[Dict[str, Any]]):
+    cases = {s.get("investigation_id") for s in sources}
+    cals = CAL.get_calibrations()
+    owners = db_manager.get_record_cases([c.get("source_id") for c in cals.values()])
+    usable, excluded = {}, {}
+    for camera, c in cals.items():
+        if owners.get(str(c.get("source_id") or ""), set()) - cases:
+            continue                                  # another investigation's calibration: not shown at all
+        why = _resolution_mismatch(c, sources)
+        if why:
+            excluded[camera] = why
+        else:
+            usable[camera] = c
+    return usable, excluded
+
+
+def calibration_exclusions(sources: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Calibrations of this case that are NOT applied to these recordings, with the reason."""
+    return _calibration_decisions(sources)[1]
+
+
 def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard", title: str = "",
                hypotheticals: Optional[List[Dict[str, Any]]] = None, preset: str = "",
                max_entities: int = 60, use_dense: bool = True) -> Dict[str, Any]:
@@ -132,7 +177,7 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
     obs = db_manager.get_all_observations_df(modality="CCTV")
     if not obs.empty:
         obs = obs[obs["Source ID"].isin([s["source_id"] for s in sources])]
-    cals = CAL.get_calibrations()
+    cals = usable_calibrations(sources)
     tb = Timebase.from_sources(sources)
 
     # ---- time basis: shared clock only when every source has a verified start time ----
@@ -191,7 +236,10 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
     if use_dense:
         for s in sources:
             run = TRJ.latest_run(s["source_id"])
-            if run and (run["evidence_match_rate"] is None or run["evidence_match_rate"] >= TRJ.MIN_MATCH_RATE):
+            src_sha = s.get("sha256_hash") or ""
+            run_sha = (run or {}).get("source_sha256") or ""
+            sha_ok = not (src_sha and run_sha) or (src_sha == run_sha)
+            if run and sha_ok and (run["evidence_match_rate"] is None or run["evidence_match_rate"] >= TRJ.MIN_MATCH_RATE):
                 dense[s["source_id"]] = TRJ.load_points(run["run_id"])
                 dense_info[s["source_id"]] = run
 
@@ -242,20 +290,31 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
         if not samples:
             continue
         samples.sort(key=lambda p: p["t"])
-        ts = [p["t"] for p in samples]
         evid = [p for p in samples if p["obs_id"]]
+        approved_cnt = sum(1 for p in evid if p["review"] == "Approved")
+        rejected_cnt = sum(1 for p in evid if p["review"] == "Rejected")
+        # Rejected samples must never be rendered or treated as valid detections.
+        samples = [p for p in samples if p["review"] != "Rejected"]
+        if not samples:
+            continue
+        ts = [p["t"] for p in samples]
+        actions_note = (
+            "stand / walk only, from calibrated floor speed; no other action is depicted"
+            if proj.cal
+            else "stand / walk only, from schematic (uncalibrated) floor motion; not metric speed; no other action is depicted"
+        )
         entities.append({
             "entity_id": f"{sid}:{tid}", "label": _label(cls, tid), "kind": _kind(cls), "object_class": cls,
             "camera_id": s["camera_id"], "source_id": sid, "track_id": tid, "zone_id": zone_of[sid],
             "samples": samples, "sample_dt": round(sample_dt, 4), "segments": _segments(ts),
             "duration_s": round(ts[-1] - ts[0], 2),
-            "presence": OBSERVED, "position": ESTIMATED, "position_basis": proj.basis, "sample_source": basis_src,
+            "presence": ESTIMATED, "position": ESTIMATED, "position_basis": proj.basis, "sample_source": basis_src,
             "evidence_samples": len(evid),
             "mean_conf": round(float(np.mean([p["conf"] for p in samples if p["conf"] is not None] or [0])), 3),
-            "approved_samples": sum(1 for p in evid if p["review"] == "Approved"),
-            "rejected_samples": sum(1 for p in evid if p["review"] == "Rejected"),
+            "approved_samples": approved_cnt,
+            "rejected_samples": rejected_cnt,
             "appearance": "generic avatar: body shape, clothing and face are NOT the person's",
-            "actions": "stand / walk only, from measured floor speed; no other action is depicted",
+            "actions": actions_note,
         })
     # Tracks whose every evidence record an investigator rejected are not reconstructed.
     entities = [e for e in entities if not (e["evidence_samples"] and e["rejected_samples"] == e["evidence_samples"])]
@@ -301,7 +360,7 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
                 "first_t": round(scene_time(sid, pts[0]["timestamp_seconds"]), 2),
                 "last_t": round(scene_time(sid, pts[-1]["timestamp_seconds"]), 2),
                 "reference_frame": mid["frame_idx"], "run_id": dense_info[sid]["run_id"], "camera_id": src_by[sid]["camera_id"],
-                "zone_id": zone_of[sid], "presence": OBSERVED, "position": ESTIMATED,
+                "zone_id": zone_of[sid], "presence": ESTIMATED, "position": ESTIMATED,
                 "position_basis": proj.basis + "; footprint centre taken from the box bottom edge",
             })
 
@@ -336,10 +395,10 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
             p0, p1 = e["samples"][i0], e["samples"][i1]
             events.append({"t": p0["t"], "kind": "appears" if k == 0 else "reappears", "entity_id": e["entity_id"],
                            "label": f"{e['label']} ({e['camera_id']}) {'first seen' if k == 0 else 'seen again'}",
-                           "epistemic": OBSERVED, "obs_id": p0["obs_id"], "camera_id": e["camera_id"]})
+                           "epistemic": ESTIMATED, "obs_id": p0["obs_id"], "camera_id": e["camera_id"]})
             events.append({"t": p1["t"], "kind": "last_seen" if k == nseg - 1 else "gap_start", "entity_id": e["entity_id"],
                            "label": f"{e['label']} ({e['camera_id']}) {'last seen' if k == nseg - 1 else 'not visible (gap)'}",
-                           "epistemic": OBSERVED, "obs_id": p1["obs_id"], "camera_id": e["camera_id"]})
+                           "epistemic": ESTIMATED, "obs_id": p1["obs_id"], "camera_id": e["camera_id"]})
     for h in hypotheticals or []:
         events.append({"t": float(h.get("timestamp_sec", 0)), "kind": "hypothesis", "entity_id": h.get("entity_id", ""),
                        "label": f"[HYPOTHESIS] {h.get('entity_label', '')} {h.get('action', '')} {h.get('location', '')}".strip(),
@@ -420,27 +479,59 @@ def spec_from_events(events: List[Dict[str, Any]], scene_type: str = "Room", qua
     for ev in events:
         by[str(ev.get("entity_id") or "ENT-1")].append(ev)
     entities = []
+    props: List[Dict[str, Any]] = []
     n_rigged = QUALITY_RIGGED.get(quality, 6)
     for i, (eid, evs) in enumerate(by.items()):
         evs.sort(key=lambda e: float(e.get("timestamp_sec", 0)))
         samples = []
         cats = set()
-        for ev in evs:
+        for ev_idx, ev in enumerate(evs):
             t0 = float(ev.get("timestamp_sec", 0))
             t1 = max(t0 + 0.5, float(ev.get("end_sec") or t0 + 2.5))
-            cat = str(ev.get("epistemic_status") or HYPOTHETICAL).upper()
+            raw_cat, _ = normalize_epistemic_class(ev.get("epistemic_status"), fallback=HYPOTHETICAL)
+            # Legacy Event3D lists are narrative/prior-event summaries without pixel observations;
+            # never allow caller-supplied OBSERVED to bypass pixel provenance.
+            cat = ESTIMATED if raw_cat == OBSERVED else raw_cat
             cats.add(cat)
+            px = float(ev.get("pos_x", 0) or 0)
+            pz = float(ev.get("pos_z", 0) or 0)
+            dx = float(ev.get("dest_x", px) if ev.get("dest_x") is not None else px)
+            dz = float(ev.get("dest_z", pz) if ev.get("dest_z") is not None else pz)
+            act = str(ev.get("action") or "")
+            # For stationary narrative entry ('enters' with pos==dest), step smoothly 0.85m into the room toward next stop.
+            if ev_idx == 0 and act == "enters" and np.hypot(dx - px, dz - pz) < 0.05 and len(evs) > 1:
+                nx = float(evs[1].get("dest_x") or px)
+                nz = float(evs[1].get("dest_z") or pz)
+                dlen = float(np.hypot(nx - px, nz - pz))
+                if dlen > 0.5:
+                    dx = px + (nx - px) / dlen * 0.85
+                    dz = pz + (nz - pz) / dlen * 0.85
+            if ev.get("target_object") and cat in (HYPOTHETICAL, INFERRED):
+                loc_low = str(ev.get("location") or "").lower()
+                is_table = "table" in loc_low or "desk" in loc_low
+                prop_x = 0.0 if is_table else dx
+                prop_z = 0.0 if is_table else dz
+                props.append({
+                    "label": str(ev["target_object"]),
+                    "x": prop_x,
+                    "y": -prop_z,
+                    "z": 0.80 if is_table else 0.0,
+                    "action": act,
+                    "t": round(t0, 3),
+                    "epistemic": cat,
+                })
             # Event coordinates are Three.js (x, z on the floor); scene floor y = -z.
-            for t, x, z in ((t0, ev.get("pos_x", 0), ev.get("pos_z", 0)),
-                            (t1, ev.get("dest_x", ev.get("pos_x", 0)), ev.get("dest_z", ev.get("pos_z", 0)))):
-                samples.append({"t": round(t, 3), "t_source": round(t, 3), "frame": None, "x": float(x or 0),
-                                "y": -float(z or 0), "r": None, "conf": ev.get("confidence"), "bbox": None,
-                                "obs_id": ev.get("source_ref", "") if cat == OBSERVED else "", "keyframe": "",
+            for idx_pt, (t, x, z) in enumerate(((t0, px, pz), (t1, dx, dz))):
+                samples.append({"t": round(t, 3), "t_source": round(t, 3), "frame": None, "x": float(x),
+                                "y": -float(z), "r": None, "conf": ev.get("confidence"), "bbox": None,
+                                "obs_id": "", "keyframe": "",
                                 "review": ev.get("review_status", ""), "event_id": ev.get("event_id", ""),
-                                "action": ev.get("action", ""), "epistemic": cat})
+                                "action": act, "target_object": ev.get("target_object", ""),
+                                "epistemic": cat, "phase": "start" if idx_pt == 0 else "end"})
         samples.sort(key=lambda p: p["t"])
         cat = HYPOTHETICAL if HYPOTHETICAL in cats else (INFERRED if INFERRED in cats else ESTIMATED)
         kind = "vehicle" if evs[0].get("entity_type") == "vehicle" else "person"
+        has_action = any(p.get("action") in ("picks_up", "drops", "exits", "runs", "stops", "turns") for p in samples)
         entities.append({
             "entity_id": eid, "label": evs[0].get("entity_label") or eid, "kind": kind, "object_class": kind,
             "camera_id": evs[0].get("camera_id", ""), "source_id": "", "track_id": "", "zone_id": "PRESET",
@@ -450,12 +541,21 @@ def spec_from_events(events: List[Dict[str, Any]], scene_type: str = "Room", qua
             "sample_source": "Event3D list", "evidence_samples": 0, "mean_conf": 0.0,
             "approved_samples": 0, "rejected_samples": 0, "render": "rigged" if kind == "person" and i < n_rigged else "proxy",
             "appearance": "generic avatar: body shape, clothing and face are NOT the person's",
-            "actions": "stand / walk only; narrative actions are listed on the timeline, not animated",
+            "actions": ("narrative-explicit hypothetical actions (walk/run/pickup/drop/open door)" if has_action
+                        else "stand / walk only; narrative actions are listed on the timeline, not animated"),
         })
-    events_out = [{"t": float(ev.get("timestamp_sec", 0)), "kind": str(ev.get("action", "")), "entity_id": str(ev.get("entity_id") or "ENT-1"),
-                   "label": f"{ev.get('entity_label', '')} {ev.get('action', '')} {ev.get('location', '')}".strip(),
-                   "epistemic": str(ev.get("epistemic_status") or HYPOTHETICAL).upper(), "obs_id": ev.get("source_ref", ""),
-                   "camera_id": ev.get("camera_id", "")} for ev in events]
+    events_out = []
+    for ev in events:
+        ev_cat, _ = normalize_epistemic_class(ev.get("epistemic_status"), fallback=HYPOTHETICAL)
+        if ev_cat == OBSERVED:
+            ev_cat = ESTIMATED
+        events_out.append({
+            "t": float(ev.get("timestamp_sec", 0)), "kind": str(ev.get("action", "")),
+            "entity_id": str(ev.get("entity_id") or "ENT-1"),
+            "label": f"{ev.get('entity_label', '')} {ev.get('action', '')} {ev.get('location', '')}".strip(),
+            "epistemic": ev_cat, "obs_id": "",
+            "camera_id": ev.get("camera_id", ""),
+        })
     events_out.sort(key=lambda e: e["t"])
     duration = max([p["t"] for e in entities for p in e["samples"]] + [4.0])
     spec = {
@@ -463,7 +563,7 @@ def spec_from_events(events: List[Dict[str, Any]], scene_type: str = "Room", qua
         "fps": 24, "duration_s": round(duration + 1.0, 2), "time_basis": "event list times",
         "zones": [{"zone_id": "PRESET", "label": f"{scene_type} preset (illustrative)", "calibrated": False,
                    "origin": [0.0, 0.0], "extent": None, "epistemic": HYPOTHETICAL, "synchronised": False}],
-        "cameras": [], "entities": entities, "scene_objects": [], "links": [], "events": events_out,
+        "cameras": [], "entities": entities, "scene_objects": [], "props": props, "links": [], "events": events_out,
         "hypotheticals": [], "environment": {"mode": "preset", "preset": scene_type,
                                               "note": "Illustrative preset layout (HYPOTHETICAL): not recovered from evidence."},
         "provenance": {"generated_at": datetime.now().isoformat(timespec="seconds"), "sources": [],

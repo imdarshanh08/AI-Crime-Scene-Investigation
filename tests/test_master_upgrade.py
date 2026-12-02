@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.helpers import isolate_real_database, restore_real_database
+
 from services.evidence_graph.engine import build_evidence_graph, load_case_data
 from services.forensics.unified_orchestrator import CONTROLLED_STATUSES, run_unified_forensic_examination
 from services.gatekeeper.gatekeeper import (
@@ -45,7 +47,6 @@ from services.media.intake import register_upload
 from services.protect.live_monitor import BoundedCameraMonitor, MultiCameraMonitorRegistry, finalize_segment_with_hash
 from storage import db_manager
 from ui.components_graph.cytoscape_viewer import render_cytoscape_graph_html
-from tests.helpers import isolate_real_database, restore_real_database
 
 
 def setUpModule():

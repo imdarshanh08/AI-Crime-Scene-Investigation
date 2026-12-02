@@ -16,7 +16,8 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from storage.db_manager import (
-    get_all_sources,
+    assert_investigation_exists,
+    get_sources_for_case,
     log_investigator_action,
     save_coverage_gaps,
 )
@@ -137,19 +138,36 @@ def coverage_timeline(sources: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"windows": windows, "uncovered": uncovered, "overlaps": overlaps, "assessable": True}
 
 
-def audit_cross_camera_transit_gaps() -> List[CoverageGap]:
-    """Blind spots between cameras, from cross-camera associations whose timing is comparable.
+def audit_cross_camera_transit_gaps(
+    investigation_id: Optional[str] = None,
+    allowed_sources: Optional[set] = None,
+) -> List[CoverageGap]:
+    """Blind spots between cameras, from cross-camera associations within one investigation.
 
-    Only associations not rejected by an investigator and with a measured hand-off gap
-    (both clocks verified) are used; times are never compared across unanchored recordings.
+    Fails closed if no investigation/source scope is provided.
     """
     gaps: List[CoverageGap] = []
+    if allowed_sources is None:
+        cid = str(investigation_id or "").strip()
+        if not cid:
+            return gaps
+        allowed_sources = {str(s["source_id"]) for s in get_sources_for_case(cid, exclude_test=False)}
+    if not allowed_sources:
+        return gaps
     try:
         from services.correlation.track_association import get_associations
 
         assoc = get_associations()
     except Exception:
         return gaps
+    if assoc.empty:
+        return gaps
+    if "source_a" not in assoc.columns or "source_b" not in assoc.columns:
+        return gaps
+    assoc = assoc[
+        assoc["source_a"].astype(str).isin(allowed_sources)
+        & assoc["source_b"].astype(str).isin(allowed_sources)
+    ]
     if assoc.empty:
         return gaps
     # Only links an investigator approved, or strong candidates, count as established hand-offs;
@@ -177,28 +195,31 @@ def audit_cross_camera_transit_gaps() -> List[CoverageGap]:
     return gaps
 
 
-def run_coverage_gap_audit(investigation_id: str = "INV-2026-HQ-0941") -> Dict[str, Any]:
-    """Execute complete surveillance continuity and blind-spot gap audit."""
-    sources = get_all_sources()
+def run_coverage_gap_audit(investigation_id: Optional[str] = None) -> Dict[str, Any]:
+    """Execute complete surveillance continuity and blind-spot gap audit for one investigation."""
+    cid = str(investigation_id or "").strip()
+    assert_investigation_exists(cid)
+    sources = get_sources_for_case(cid, exclude_test=False)
+    allowed_sids = {str(s["source_id"]) for s in sources}
 
     # 1. Audit single-source recording continuity
     continuity_gaps = audit_source_continuity(sources)
 
-    # 2. Audit inter-camera transit blind spots
-    transit_gaps = audit_cross_camera_transit_gaps()
+    # 2. Audit inter-camera transit blind spots within this case only
+    transit_gaps = audit_cross_camera_transit_gaps(investigation_id=cid, allowed_sources=allowed_sids)
 
     all_gaps = continuity_gaps + transit_gaps
 
     # Save to SQLite
     gap_dicts = [asdict(g) for g in all_gaps]
     for g in gap_dicts:
-        g["investigation_id"] = investigation_id
-    save_coverage_gaps(gap_dicts, replace_investigation=investigation_id)
+        g["investigation_id"] = cid
+    save_coverage_gaps(gap_dicts, replace_investigation=cid)
 
     log_investigator_action(
         action="CAMERA_COVERAGE_AUDIT",
         entity_type="CoverageAnalyzer",
-        entity_id=investigation_id,
+        entity_id=cid,
         details=f"Audited {len(sources)} sources: {len(all_gaps)} coverage gaps/blind spots flagged",
     )
 
@@ -217,8 +238,9 @@ def run_coverage_gap_audit(investigation_id: str = "INV-2026-HQ-0941") -> Dict[s
             cam_stats[c_id]["gaps"] += 1
 
     return {
-        "investigation_id": investigation_id,
+        "investigation_id": cid,
         "total_sources": len(sources),
+        "included_sources": [str(s["source_id"]) for s in sources],
         "total_gaps": len(all_gaps),
         "gaps": gap_dicts,
         "camera_stats": list(cam_stats.values()),

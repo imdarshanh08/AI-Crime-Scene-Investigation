@@ -38,37 +38,25 @@ def hash_file_stream(file_path: Path, chunk_size: int = 65536) -> Tuple[str, str
 
 
 def save_uploaded_stream(uploaded_file, target_dir: Path) -> Dict[str, Any]:
-    """Stream save uploaded file to target directory while calculating SHA-256."""
-    target_dir.mkdir(parents=True, exist_ok=True)
-    hasher = hashlib.sha256()
-    size = 0
+    """Stream an upload to ``target_dir`` in chunks, hashing it, and publish it atomically.
 
-    # Ensure pointer is at beginning
-    uploaded_file.seek(0)
-    while chunk := uploaded_file.read(65536):
-        hasher.update(chunk)
-        size += len(chunk)
+    The stored name is ``<first 12 hex of SHA-256>_<safe name>``. An existing file under that
+    name is reused only if its content really has that hash; a partial or different file there
+    (for example from an interrupted earlier write) is left untouched and a new name is used.
+    """
+    from services.media.safe_upload import stream_upload_to_disk
 
-    full_sha256 = hasher.hexdigest()
-    short_id = full_sha256[:12]
     clean_name = safe_filename(uploaded_file.name)
-    target_path = target_dir / f"{short_id}_{clean_name}"
-
-    # Write file to disk if not already existing
-    if not target_path.exists():
-        uploaded_file.seek(0)
-        with open(target_path, "wb") as f:
-            while chunk := uploaded_file.read(65536):
-                f.write(chunk)
-
-    uploaded_file.seek(0)
-
+    stored = stream_upload_to_disk(uploaded_file, target_dir / clean_name,
+                                   name_for_hash=lambda sha: target_dir / f"{sha[:12]}_{clean_name}",
+                                   reuse_identical=True)
     return {
-        "id": short_id,
+        "id": stored["sha256"][:12],
         "name": uploaded_file.name,
-        "path": str(target_path),
-        "size_bytes": size,
-        "sha256": full_sha256
+        "path": str(stored["path"]),
+        "size_bytes": stored["size_bytes"],
+        "sha256": stored["sha256"],
+        "reused": stored["reused"],
     }
 
 

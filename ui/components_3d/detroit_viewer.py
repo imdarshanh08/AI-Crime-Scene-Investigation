@@ -57,11 +57,12 @@ def render_detroit_3d_viewer(
     js_bundle = _load_local_js_bundle()
     scene_b64 = _read_glb_base64(compiled_glb_path)
 
+    # Safe inside <script>: event text typed by an investigator cannot close the script block.
     payload = json.dumps({
         "scene": scene_config,
         "events": events,
         "selected_event_id": selected_event_id or "",
-    })
+    }, default=str).replace("</", "<\\/").replace("<!--", "<\\!--")
 
     html_code = f"""<!DOCTYPE html>
 <html>
@@ -359,6 +360,12 @@ function b64ToArrayBuffer(b64) {{
   return bytes.buffer;
 }}
 
+function esc(s) {{
+  // Event text comes from investigators' narratives: show it as text, never as markup.
+  return String(s === undefined || s === null ? "" : s).replace(/[&<>"']/g,
+    c => ({{"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}}[c]));
+}}
+
 function showInspector(ev) {{
   const box = document.getElementById("insp-body");
   if (!ev) return;
@@ -367,15 +374,15 @@ function showInspector(ev) {{
   );
   box.innerHTML = `
     <div style="margin-bottom:4px;">
-      <span class="badge" style="background:${{col}}22; color:${{col}}; border:1px solid ${{col}};">${{ev.epistemic_status}}</span>
+      <span class="badge" style="background:${{col}}22; color:${{col}}; border:1px solid ${{col}};">${{esc(ev.epistemic_status)}}</span>
       ${{ev.conflict_group ? `<span class="badge" style="background:#ef444433; color:#fca5a5; margin-left:4px;">CONFLICT</span>` : ""}}
     </div>
-    <div><b>Entity:</b> ${{ev.entity_label}}</div>
-    <div><b>Action:</b> ${{ev.action}} ${{ev.target_object ? "(" + ev.target_object + ")" : ""}}</div>
-    <div><b>Location:</b> ${{ev.location}}</div>
-    <div><b>Time:</b> ${{ev.time_label || ev.timestamp_sec + "s"}}</div>
-    <div><b>Source:</b> ${{ev.source_type}} ${{ev.camera_id ? "(" + ev.camera_id + ")" : ""}}</div>
-    <div style="margin-top:4px; color:#94a3b8; font-size:10.5px;"><b>Provenance / Uncertainty:</b> ${{ev.uncertainty_reason || "None noted"}}</div>
+    <div><b>Entity:</b> ${{esc(ev.entity_label)}}</div>
+    <div><b>Action:</b> ${{esc(ev.action)}} ${{ev.target_object ? "(" + esc(ev.target_object) + ")" : ""}}</div>
+    <div><b>Location:</b> ${{esc(ev.location)}}</div>
+    <div><b>Time:</b> ${{esc(ev.time_label || ev.timestamp_sec + "s")}}</div>
+    <div><b>Source:</b> ${{esc(ev.source_type)}} ${{ev.camera_id ? "(" + esc(ev.camera_id) + ")" : ""}}</div>
+    <div style="margin-top:4px; color:#94a3b8; font-size:10.5px;"><b>Provenance / Uncertainty:</b> ${{esc(ev.uncertainty_reason || "None noted")}}</div>
   `;
 }}
 
@@ -411,8 +418,8 @@ function updateTimeline(t) {{
   if (camMode === "third" && primaryTargetNode) {{
     const wp = new THREE.Vector3();
     primaryTargetNode.getWorldPosition(wp);
-    controls.target.lerp(new THREE.Vector3(wp.x, 1.15, wp.z), 0.1);
-    camera.position.lerp(new THREE.Vector3(wp.x + 3.2, 2.8, wp.z + 3.8), 0.06);
+    controls.target.lerp(new THREE.Vector3(wp.x, 1.0, wp.z), 0.25);
+    camera.position.lerp(new THREE.Vector3(wp.x + 2.4, 2.3, wp.z + 2.8), 0.18);
   }}
 }}
 
@@ -469,9 +476,13 @@ function setCamPreset(mode, btn) {{
   }} else if (mode === "top") {{
     camTransition = {{ targetPos: new THREE.Vector3(0, 18.5, 0.01), targetLook: new THREE.Vector3(0, 0, 0) }};
   }} else if (mode === "third") {{
-    const p = primaryTargetNode ? primaryTargetNode.getWorldPosition(new THREE.Vector3())
-      : new THREE.Vector3(Number(activeEventGlobal?.pos_x || 0), 0.9, Number(activeEventGlobal?.pos_z || 0));
-    camTransition = {{ targetPos: new THREE.Vector3(p.x - 3.6, p.y + 2.4, p.z + 4.0), targetLook: new THREE.Vector3(p.x, 1.0, p.z) }};
+    camTransition = null;
+    if (primaryTargetNode) {{
+      const p = primaryTargetNode.getWorldPosition(new THREE.Vector3());
+      controls.target.set(p.x, 1.0, p.z);
+      camera.position.set(p.x + 2.4, 2.3, p.z + 2.8);
+      controls.update();
+    }}
   }} else if (mode === "cctv" && sceneCams.length > 0) {{
     const c = sceneCams[0];
     camTransition = {{ targetPos: new THREE.Vector3(c.x, c.y, c.z), targetLook: new THREE.Vector3(c.look_x || 0, 0.6, c.look_z || 0) }};
@@ -504,7 +515,7 @@ async function boot() {{
         obj.castShadow = true;
         obj.receiveShadow = true;
       }}
-      if (!primaryTargetNode && (obj.name.startsWith("Human_") || obj.name.startsWith("Entity_"))) {{
+      if (!primaryTargetNode && (obj.name.startsWith("ENT_") || obj.name.startsWith("Human_") || obj.name.startsWith("Entity_") || (obj.userData && obj.userData.trace_type === "entity"))) {{
         primaryTargetNode = obj;
       }}
     }});
@@ -552,7 +563,7 @@ function animate(now) {{
 
   markerObjects.forEach((m, i) => {{
     m.rotation.y += dt * 1.4;
-    m.position.y = 0.34 + Math.sin(now * 0.003 + i) * 0.05;
+    m.position.y = 2.05 + Math.sin(now * 0.003 + i) * 0.06;
   }});
 
   if (camTransition) {{

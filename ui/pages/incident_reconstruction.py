@@ -6,8 +6,9 @@ import streamlit as st
 from services.evidence_graph import schema as S
 from services.reconstruction.query_engine import answer_question, entity_sequence
 from storage import db_manager
+from ui import case_scope
 from ui.components import page_header
-from ui.state import get_evidence_graph
+from ui.state import active_investigation_id, get_evidence_graph
 from ui.views.association_view import render_association_review
 from ui.views.cross_camera_view import render_cross_camera_linking
 from ui.views.cross_modal_view import render_cross_modal_correlation
@@ -34,17 +35,17 @@ def _timeline_table(rows):
                                 "References": st.column_config.TextColumn(width="medium")})
 
 
-def _ask_tab(eg):
+def _ask_tab(eg, case_id: str):
     st.markdown("Ask in plain language. The answer cites stored evidence only; nothing is inferred beyond it.")
-    with st.form("ask_form"):
-        q = st.text_input("Question", key="ir_question",
-                          placeholder="e.g. Show me everything related to the red backpack")
+    with st.form(f"ask_form_{case_id}"):
+        q = case_scope.case_draft(st.text_input, "Question", case_id, "ir_question", in_form=True,
+                                  placeholder="e.g. Show me everything related to the red backpack")
         submitted = st.form_submit_button("Reconstruct", type="primary")
     st.caption("Examples: " + " · ".join(f"_{e}_" for e in EXAMPLES))
     if submitted and q.strip():
-        st.session_state["ir_last_question"] = q.strip()
-        db_manager.log_investigator_action("Incident query", "Query", "-", q.strip()[:200])
-    question = st.session_state.get("ir_last_question")
+        st.session_state[f"ir_last_question_{case_id}"] = q.strip()
+        db_manager.log_investigator_action("Incident query", "Query", case_id, q.strip()[:200])
+    question = st.session_state.get(f"ir_last_question_{case_id}")
     if not question:
         return
 
@@ -93,14 +94,14 @@ def _ask_tab(eg):
         st.caption("No contradictions involve the retrieved evidence.")
 
 
-def _sequence_tab(eg):
+def _sequence_tab(eg, case_id: str):
     G = eg.graph
     choices = {f"{d.get('label', n)}  ·  {d['type']}  ·  {d.get('camera_id', '')}": n
                for n, d in G.nodes(data=True) if d["type"] in S.ENTITY_TYPES + (S.EVENT,)}
     if not choices:
         st.info("No tracked entities or events yet. Run CCTV analysis and reconstruct events first.")
         return
-    pick = st.selectbox("Entity or event", sorted(choices), key="ir_seq_pick")
+    pick = st.selectbox("Entity or event", sorted(choices), key=f"ir_seq_pick_{case_id}")
     node = choices[pick]
     rows = entity_sequence(eg, node)
     st.caption("Everything directly evidenced about this item, in time order.")
@@ -112,17 +113,19 @@ def _sequence_tab(eg):
 
         _, src, trk = node.split(":", 2)
         st.markdown("**Similar-looking tracks on other cameras** (visual search with the OSNet embedding)")
-        sims = TA.similar_tracks(src, trk)
+        # Search every track, then keep this investigation's, so other cases cannot crowd out or appear.
+        sims = case_scope.rows_within(TA.similar_tracks(src, trk, top_k=1_000_000), ["source_id"],
+                                      case_scope.source_ids(case_id)).head(8)
         if sims.empty:
             st.caption("No embedding for this track yet. Run 'Find associations' on the Cross-camera links tab.")
             return
-        obs = db_manager.get_all_observations_df(modality="CCTV")
+        obs = case_scope.observations(case_id, "CCTV")
         cols = st.columns(min(4, len(sims)))
         for col, r in zip(cols, sims.head(4).to_dict("records")):
             with col:
                 img = _crop(r["source_id"], r["track_id"], obs)
                 if img is not None:
-                    st.image(img, width="stretch")
+                    st.image(img, width="stretch", caption=f"Crop of {S.short_track(r['track_id'])}")
                 st.caption(f"{r['camera_id']} · {S.short_track(r['track_id'])} · similarity {r['similarity']:.2f} "
                            f"({r['band']})")
         st.caption("Similarity is evidence to review, not identification: >= 0.70 measured 92% precision on "
@@ -135,7 +138,13 @@ def render():
         "Question the evidence, review sequences of events, and manage cross-camera and cross-modal proposals.",
         eyebrow="Analysis",
     )
-    eg = get_evidence_graph()
+    active_case_id = active_investigation_id()
+    if not active_case_id:
+        st.info("No active investigation selected. Choose one below or in Evidence Upload.")
+        render_hybrid_3d_reconstruction()  # draws only the case selector until a case is chosen
+        return
+    st.caption(f"Case Scope Active: `{active_case_id}`")
+    eg = get_evidence_graph(investigation_id=active_case_id)
     t_ev3d, t_3d, t_ask, t_seq, t_cam, t_modal, t_cmp = st.tabs([
         "Evidence 3D reconstruction",
         "Narrative & hybrid 3D",
@@ -146,21 +155,21 @@ def render():
         "Compare sightings",
     ])
     with t_ev3d:
-        render_evidence_reconstruction()
+        render_evidence_reconstruction(active_case_id)
     with t_3d:
         render_hybrid_3d_reconstruction()
     with t_ask:
-        _ask_tab(eg)
+        _ask_tab(eg, active_case_id)
     with t_seq:
-        _sequence_tab(eg)
+        _sequence_tab(eg, active_case_id)
     with t_cam:
-        render_association_review()
+        render_association_review(active_case_id)
         with st.expander("Event-level proposals (earlier method: category + time window only)"):
-            render_cross_camera_linking()
+            render_cross_camera_linking(active_case_id)
     with t_modal:
-        render_cross_modal_correlation(db_manager.get_all_observations_df())
+        render_cross_modal_correlation(case_scope.observations(active_case_id), active_case_id)
     with t_cmp:
-        render_sighting_comparison()
+        render_sighting_comparison(active_case_id)
 
 
 if __name__ == "__main__":

@@ -23,7 +23,10 @@ import torchaudio
 
 from core.config import ENHANCED_MEDIA_DIR
 from storage.db_manager import (
+    assert_source_in_case,
+    get_db_connection,
     get_enhanced_media,
+    get_source_by_id,
     log_investigator_action,
     save_enhanced_media,
 )
@@ -137,7 +140,7 @@ def apply_forensic_enhancement(
     method: str,  # 'LOW_LIGHT', 'SHARPEN', 'DENOISE', 'COMPOSITE_FORENSIC'
     parameters: Optional[Dict[str, Any]] = None,
     notes: str = "",
-    investigation_id: str = "INV-2026-HQ-0941",
+    investigation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute non-destructive media enhancement and record cryptographic provenance."""
     params = parameters or {}
@@ -145,8 +148,39 @@ def apply_forensic_enhancement(
     if not src_path.exists():
         raise FileNotFoundError(f"Source file not found: {source_path}")
 
+    src = get_source_by_id(source_id)
+    if src is None:
+        raise ValueError(f"Unknown evidence source '{source_id}'.")
+    inv_id = str(src.get("investigation_id") or "").strip()
+    if not inv_id:
+        raise ValueError(f"Source '{source_id}' has no investigation ownership.")
+    if investigation_id is not None:
+        assert_source_in_case(source_id, investigation_id)
+
+    from services.gatekeeper import gatekeeper
+    dec = gatekeeper.authorize_operation(source_id, "ENHANCEMENT", case_id=inv_id)
+    if not dec.allowed:
+        raise PermissionError(f"Gatekeeper blocked enhancement for {source_id}: {dec.reason}")
+
+    # Verify source_path corresponds to the registered source or one of its registered keyframes
+    resolved = src_path.resolve()
+    reg_path = str(src.get("file_path") or "").strip()
+    matches_source = bool(reg_path) and Path(reg_path).resolve() == resolved
+    if not matches_source:
+        with get_db_connection() as conn:
+            obs_paths = [
+                Path(str(r["evidence_path"])).resolve()
+                for r in conn.execute(
+                    "SELECT evidence_path FROM observations WHERE source_id = ? AND evidence_path != ''",
+                    (source_id,),
+                ).fetchall()
+                if r["evidence_path"] and Path(str(r["evidence_path"])).exists()
+            ]
+        if resolved not in obs_paths:
+            raise ValueError(f"Path '{source_path}' does not belong to registered source '{source_id}'.")
+
     orig_sha256 = compute_file_sha256(src_path)
-    enhancement_id = f"ENH-{source_id[:8]}-{method[:4]}-{len(get_enhanced_media())+1:03d}"
+    enhancement_id = f"ENH-{source_id[:8]}-{method[:4]}-{len(get_enhanced_media(investigation_id=inv_id))+1:03d}"
 
     # Check if image or video
     ext = src_path.suffix.lower()
@@ -220,7 +254,8 @@ def apply_forensic_enhancement(
 
     enhanced_sha256 = compute_file_sha256(out_path)
 
-    # Persist in SQLite
+    # Revalidate ownership before persisting derivative
+    assert_source_in_case(source_id, inv_id)
     save_enhanced_media(
         enhancement_id=enhancement_id,
         source_id=source_id,
@@ -232,7 +267,7 @@ def apply_forensic_enhancement(
         original_sha256=orig_sha256,
         enhanced_sha256=enhanced_sha256,
         notes=notes,
-        investigation_id=investigation_id,
+        investigation_id=inv_id,
     )
 
     log_investigator_action(

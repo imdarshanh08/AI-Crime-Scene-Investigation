@@ -75,10 +75,14 @@ def list_results(suite: Optional[str] = None) -> List[Dict[str, Any]]:
         for f in sorted(d.glob("*.json")):
             try:
                 rec = json.loads(f.read_text(encoding="utf-8"))
-                rec["_file"] = str(f)
-                out.append(rec)
             except (OSError, json.JSONDecodeError):
                 continue
+            # Other JSON files live next to results (for example a glTF validator report under
+            # reconstruction_3d_captures/); they are not benchmark results and are left alone.
+            if not isinstance(rec, dict) or "suite" not in rec:
+                continue
+            rec["_file"] = str(f)
+            out.append(rec)
     return sorted(out, key=lambda r: r.get("measured_at", ""))
 
 

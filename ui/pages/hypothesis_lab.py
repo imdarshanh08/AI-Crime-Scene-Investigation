@@ -6,6 +6,9 @@ side-by-side consistency comparison, and Human-in-the-Loop corroboration.
 
 from __future__ import annotations
 
+import html
+from datetime import datetime
+
 import pandas as pd
 import streamlit as st
 
@@ -19,6 +22,7 @@ from storage.db_manager import (
     get_hypothesis_evidence,
     link_hypothesis_evidence,
 )
+from ui.state import active_investigation_id
 from ui.theme import forensic_card, inject_theme, render_hero_header, status_badge, render_html
 
 
@@ -39,14 +43,20 @@ def render() -> None:
         """
     )
 
+    case_id = active_investigation_id()
+    if not case_id:
+        st.info("No active investigation selected. Select or create an investigation in Evidence Upload.")
+        return
+    st.caption(f"Case Scope Active: `{case_id}`. Hypotheses are evaluated only against this investigation's evidence.")
+
     # Formulate Hypothesis Accordion
     with st.expander("➕ Formulate New Investigative Hypothesis", expanded=False):
-        with st.form("new_hyp_form"):
+        with st.form(f"new_hyp_form_{case_id}"):
             c1, c2 = st.columns([1, 3])
             with c1:
-                hyp_id = st.text_input("Hypothesis ID", value=f"HYP-{len(get_hypotheses())+1:02d}")
+                hyp_id = st.text_input("Hypothesis ID", value=f"HYP-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
             with c2:
-                title = st.text_input("Hypothesis Title", placeholder="e.g. Suspect entered via East Fire Door carrying dark duffel")
+                title = st.text_input("Hypothesis Title", placeholder="e.g. A person entered via the east fire door carrying a dark bag")
 
             desc = st.text_area(
                 "Detailed Scenario Description / Premise",
@@ -56,11 +66,15 @@ def render() -> None:
 
             if submit and title and desc:
                 with st.spinner("Retrieving multimodal evidence, evaluating stance, and computing consistency..."):
-                    res = add_and_evaluate_hypothesis(hyp_id, title, desc)
-                    st.success(f"Hypothesis {hyp_id} registered with {res['metrics']['total_evidence_links']} linked evidence items!")
-                    st.rerun()
+                    try:
+                        res = add_and_evaluate_hypothesis(hyp_id, title, desc, investigation_id=case_id)
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success(f"Hypothesis {hyp_id} registered with {res['metrics']['total_evidence_links']} linked evidence items!")
+                        st.rerun()
 
-    hypotheses = get_hypotheses()
+    hypotheses = get_hypotheses(investigation_id=case_id)
     if not hypotheses:
         st.info("ℹ️ No hypotheses currently registered. Formulate a hypothesis above to begin comparative evaluation.")
         return
@@ -82,10 +96,10 @@ def render() -> None:
         with col:
             render_html(
                 forensic_card(
-                    f"{hyp['hypothesis_id']}: {hyp['title']}",
+                    html.escape(f"{hyp['hypothesis_id']}: {hyp['title']}"),
                     f"""
                     <div style="font-size: 0.85rem; line-height: 1.5;">
-                        <p style="color: #cbd5e1; margin-bottom: 8px;">{hyp.get('description', '')}</p>
+                        <p style="color: #cbd5e1; margin-bottom: 8px;">{html.escape(str(hyp.get('description') or ''))}</p>
                         <div style="font-family: monospace; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid rgba(148,163,184,0.15); padding-top: 6px;">
                             <span style="color: #34d399;"><b>SUPPORTING:</b> {metrics['supporting_count']} items</span>
                             <span style="color: #f87171;"><b>CONTRADICTING:</b> {metrics['contradicting_count']} items</span>

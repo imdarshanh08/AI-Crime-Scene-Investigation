@@ -266,9 +266,22 @@ def check_crowd_surge(person_count: int, threshold: int = 4) -> bool:
 # MULTI-STAGE THREAT VERIFICATION & RISK SCORING (SECTIONS 2 & 3)
 # ---------------------------------------------------------------------------
 
+def _severity_for(score: float) -> str:
+    """5-tier category for a 0-100 incident risk score."""
+    if score >= 85.0:
+        return "CRITICAL"
+    if score >= 65.0:
+        return "HIGH"
+    if score >= 45.0:
+        return "MEDIUM"
+    if score >= 25.0:
+        return "LOW"
+    return "INFORMATIONAL"
+
+
 def compute_incident_risk_score(
     event_category: str,
-    ai_confidence: float,
+    ai_confidence: Optional[float],
     is_off_hours: bool,
     dwell_sec: float,
     breach_count: int,
@@ -301,7 +314,7 @@ def compute_incident_risk_score(
     factors: Dict[str, Any] = {
         "event_category": event_category,
         "base_weight": base,
-        "ai_detection_confidence": round(ai_confidence, 3),
+        "ai_detection_confidence": None if ai_confidence is None else round(ai_confidence, 3),
         "is_off_hours": is_off_hours,
         "dwell_duration_sec": round(dwell_sec, 2),
         "breach_attempts_count": breach_count,
@@ -340,7 +353,16 @@ def compute_incident_risk_score(
         score += 25.0
         factors["modifiers"]["weapon_like_observation"] = +25.0
 
-    # Model confidence fine-tunes score slightly (+/- 5 points)
+    # Model confidence fine-tunes score slightly (+/- 5 points). Without a model confidence
+    # (rule-based events) no adjustment is made and the factors say so.
+    if ai_confidence is None:
+        factors["modifiers"]["model_confidence_adjustment"] = "not applied: no model confidence"
+        factors["confidence_tier"] = "NO_MODEL_CONFIDENCE"
+        factors["immediate_action_required"] = False
+        final_score = max(0.0, min(100.0, score))
+        factors["final_incident_risk_score"] = round(final_score, 1)
+        factors["assigned_severity"] = _severity_for(final_score)
+        return round(final_score, 1), factors["assigned_severity"], factors
     conf_mod = (ai_confidence - 0.50) * 10.0
     score += conf_mod
     factors["modifiers"]["model_confidence_adjustment"] = round(conf_mod, 1)
@@ -376,17 +398,7 @@ def compute_incident_risk_score(
     factors["final_incident_risk_score"] = round(final_score, 1)
 
     # Map to 5 Intelligent Categories
-    if final_score >= 85.0:
-        severity = "CRITICAL"
-    elif final_score >= 65.0:
-        severity = "HIGH"
-    elif final_score >= 45.0:
-        severity = "MEDIUM"
-    elif final_score >= 25.0:
-        severity = "LOW"
-    else:
-        severity = "INFORMATIONAL"
-
+    severity = _severity_for(final_score)
     factors["assigned_severity"] = severity
     return round(final_score, 1), severity, factors
 

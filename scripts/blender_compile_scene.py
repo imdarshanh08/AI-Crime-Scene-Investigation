@@ -311,14 +311,16 @@ class HumanTemplate:
                 bpy.data.images.remove(img)
         self.helper_verts_removed = getattr(self, "helper_verts_removed", 0)
         self.faces = sum(len(c.data.polygons) for c in self.children if c.type == "MESH")
-        self.walk_speed = self._measure_walk_speed()
+        self.walk_speed = self._measure_cycle_speed("walk", 1.3)
+        self.run_speed = self._measure_cycle_speed("run", 1.55)
+        self.floor_z = self._measure_floor_offset()
         self.count = 0
 
-    def _measure_walk_speed(self):
-        """Ground speed implied by the walk cycle: foot travel during the cycle / cycle time."""
-        act = self.clips.get("walk")
+    def _measure_cycle_speed(self, clip_name: str, default: float) -> float:
+        """Ground speed implied by a cyclic locomotion clip: foot travel / cycle time."""
+        act = self.clips.get(clip_name)
         if act is None:
-            return 1.3
+            return default
         rig = self.rig
         rig.animation_data_create()
         rig.animation_data.action = act
@@ -336,7 +338,33 @@ class HumanTemplate:
         rig.animation_data_clear()
         stride = (max(ys) - min(ys)) if ys else 0.6
         cycle_s = max(f1 - f0, 1) / sc.render.fps
-        return max(0.6, min(2.0, 2 * stride / cycle_s))
+        return max(0.6, min(3.5, 2 * stride / cycle_s))
+
+    def _measure_floor_offset(self) -> float:
+        """Offset Z so shoe soles rest on z=0 during Idle instead of sinking/hovering."""
+        act = self.clips.get("idle")
+        rig = self.rig
+        if act is not None:
+            rig.animation_data_create()
+            rig.animation_data.action = act
+            try:
+                rig.animation_data.action_slot = act.slots[0]
+            except Exception:
+                pass
+        sc = bpy.context.scene
+        sc.frame_set(1)
+        deps = bpy.context.evaluated_depsgraph_get()
+        shoe_zs = []
+        for c in self.children:
+            if c.type == "MESH" and ("shoe" in c.name.lower() or "foot" in c.name.lower()):
+                ev = c.evaluated_get(deps)
+                shoe_zs.extend((ev.matrix_world @ v.co).z for v in ev.data.vertices)
+        if rig.animation_data:
+            rig.animation_data_clear()
+        if not shoe_zs:
+            return 0.0
+        min_z = min(shoe_zs)
+        return round(max(-0.08, min(0.08, -min_z)), 4)
 
     def instance(self, name):
         self.count += 1
@@ -395,6 +423,24 @@ def compile_spec(job: dict) -> dict:
                     if o.animation_data:
                         o.animation_data_clear()
                     tag(o, "environment", o.name, "HYPOTHETICAL", "Illustrative preset (not from evidence)")
+                    if o.type == "MESH":
+                        for v in o.bound_box:
+                            wv = o.matrix_world @ Vector(v)
+                            bounds.append((wv.x, wv.y))
+
+    # ---- optional hypothetical props mentioned explicitly in narrative ----
+    for idx_p, pr in enumerate(spec.get("props", [])):
+        if (BLENDER_ASSETS / "prop_backpack.glb").is_file() and any(
+            k in str(pr.get("label") or "").lower() for k in ("bag", "backpack", "handbag", "suitcase", "briefcase", "package")
+        ):
+            before = set(bpy.data.objects)
+            bpy.ops.import_scene.gltf(filepath=str(BLENDER_ASSETS / "prop_backpack.glb"))
+            for o in bpy.data.objects:
+                if o not in before:
+                    if o.parent is None:
+                        o.location = (float(pr.get("x", 0)), float(pr.get("y", 0)), float(pr.get("z", 0)))
+                    tag(o, "scene_object", f"PROP-{idx_p}", pr.get("epistemic", "HYPOTHETICAL"),
+                        f"{pr.get('label', 'Object')} (HYPOTHETICAL)", action=pr.get("action", ""), t=pr.get("t", 0.0))
 
     # ---- zones (floors where cameras see) ----
     zone_by = {}
@@ -599,31 +645,68 @@ def compile_spec(job: dict) -> dict:
             for k in range(a, b + 1):
                 walking[k] = st == "walk"
 
-        # heading: measured direction of travel while walking; held otherwise; turn rate limited
+        # heading: pre-orient initial idle to upcoming walking heading; smooth turns & ease-in/out motion
         target = [math.atan2(vel[k][0], -vel[k][1]) if walking[k] else None for k in range(len(samples))]
         known = [y for y in target if y is not None]
         last = known[0] if known else 0.0
         yaw_basis = "from measured direction of travel" if known else "not determined (entity never walked); default facing"
+        floor_z = tmpl.floor_z if (root.type == "ARMATURE" and tmpl) else 0.0
+
+        def _insert_pose(t_val: float, x_val: float, y_val: float, yaw_val: float) -> None:
+            root.location = (x_val, y_val, floor_z)
+            root.rotation_euler = (0, 0, yaw_val)
+            disc.location = (x_val, y_val, 0)
+            f_val = frame(t_val)
+            root.keyframe_insert("location", frame=f_val)
+            root.keyframe_insert("rotation_euler", frame=f_val)
+            disc.keyframe_insert("location", frame=f_val)
+
+        seg_of = {}
+        for i0, i1 in e["segments"]:
+            for kk in range(i0, i1 + 1):
+                seg_of[kk] = (i0, i1)
+
+        prev_k_time = None
+        prev_yaw = last
         for k in range(len(samples)):
             if target[k] is not None:
                 goal = _unwrap(last, target[k])
                 step = MAX_TURN_RAD_S * max(ts[k] - ts[k - 1], 1.0 / fps) if k else math.pi
                 last = last + max(-step, min(step, goal - last))
-            root.location = (xs[k], ys[k], 0)
-            root.rotation_euler = (0, 0, last)
-            disc.location = (xs[k], ys[k], 0)
-            f = frame(ts[k])
-            root.keyframe_insert("location", frame=f)
-            root.keyframe_insert("rotation_euler", frame=f)
-            disc.keyframe_insert("location", frame=f)
+
+            if k > 0 and seg_of.get(k) == seg_of.get(k - 1) and (ts[k] - ts[k - 1]) > 0.30:
+                seg_dt = ts[k] - ts[k - 1]
+                dist_xy = math.hypot(xs[k] - xs[k - 1], ys[k] - ys[k - 1])
+                if dist_xy > 0.25:
+                    n_sub = min(16, max(2, int(round(seg_dt / 0.25))))
+                    ease_start = not walking[k - 1] or (k - 1 == seg_of[k][0])
+                    ease_end = (k + 1 >= len(samples)) or not walking[min(k + 1, len(samples) - 1)]
+                    for si in range(1, n_sub):
+                        u = si / n_sub
+                        if ease_start and ease_end:
+                            s = u * u * (3.0 - 2.0 * u)
+                        elif ease_start:
+                            s = u * u
+                        elif ease_end:
+                            s = 1.0 - (1.0 - u) * (1.0 - u)
+                        else:
+                            s = u
+                        ix = xs[k - 1] + (xs[k] - xs[k - 1]) * s
+                        iy = ys[k - 1] + (ys[k] - ys[k - 1]) * s
+                        iyaw = prev_yaw + (last - prev_yaw) * (u * u * (3.0 - 2.0 * u))
+                        _insert_pose(ts[k - 1] + seg_dt * u, ix, iy, iyaw)
+            _insert_pose(ts[k], xs[k], ys[k], last)
+            prev_k_time = ts[k]
+            prev_yaw = last
         root["orientation_basis"] = yaw_basis
         for obj in (root, disc):
             _set_interpolation(obj)
 
-        # skeletal clips: walk at measured speed / idle, alternating NLA tracks with short blends
+        # skeletal clips: walk at measured speed / idle (plus explicit narrative actions), smooth NLA blends
+        is_narrative_hyp = e.get("presence") in ("HYPOTHETICAL", "INFERRED") and e.get("sample_source") == "Event3D list"
+        _NARR_CLIP = {"picks_up": "pickup", "drops": "drop", "exits": "opendoor", "stops": "lookaround", "runs": "run"}
         if root.type == "ARMATURE" and tmpl:
             tracks = [root.animation_data.nla_tracks.new() for _ in range(2)]
-            blend = 4
             for n, (st, a, b) in enumerate(merged):
                 f0 = int(math.floor(frame(max(ts[a] - half, 0))))
                 f1 = int(math.ceil(frame(ts[b] + half)))
@@ -633,7 +716,14 @@ def compile_spec(job: dict) -> dict:
                 clip = "walk" if st == "walk" else "idle"
                 if st == "walk" and calibrated and mean_v > RUN_SPEED and "run" in tmpl.clips:
                     clip = "run"
+                elif is_narrative_hyp:
+                    act_tag = str(samples[a].get("action") or samples[b].get("action") or "").lower()
+                    if act_tag == "runs" and "run" in tmpl.clips and mean_v > 0.2:
+                        clip = "run"
+                    elif st == "idle" and act_tag in _NARR_CLIP and _NARR_CLIP[act_tag] in tmpl.clips:
+                        clip = _NARR_CLIP[act_tag]
                 act = tmpl.clips.get(clip) or tmpl.clips.get("idle")
+                blend = min(8, max(2, (f1 - f0) // 3))
                 s0 = max(1, f0 - (blend if n else 0))
                 try:
                     strip = tracks[n % 2].strips.new(f"{clip}_{n}", s0, act)
@@ -647,7 +737,8 @@ def compile_spec(job: dict) -> dict:
                 cyc = act.frame_range[1] - act.frame_range[0]
                 scale = 1.0
                 if clip in ("walk", "run") and mean_v > 0:
-                    scale = max(0.5, min(2.5, (tmpl.walk_speed if clip == "walk" else 3.2) / mean_v))
+                    ref_spd = tmpl.walk_speed if clip == "walk" else tmpl.run_speed
+                    scale = max(0.5, min(2.5, ref_spd / mean_v))
                 strip.scale = scale
                 length = (f1 + blend) - strip.frame_start
                 strip.repeat = max(0.05, length / max(cyc * scale, 1.0))

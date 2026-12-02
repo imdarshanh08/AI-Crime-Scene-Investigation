@@ -30,11 +30,14 @@ for d in [EVIDENCE_FRAMES_DIR, ANNOTATED_VIDEOS_DIR, PHOTO_EVIDENCE_DIR]:
 
 
 def get_optimal_device() -> Tuple[Any, str]:
-    """Select CUDA device if available, else CPU."""
-    if torch.cuda.is_available():
-        device_name = torch.cuda.get_device_name(0)
-        return 0, f"NVIDIA GPU ({device_name})"
-    return "cpu", "CPU (Standard)"
+    """Device for the calling thread, decided by the shared GPU coordinator.
+
+    CUDA when it is available, has enough free memory and the thread is not running a job
+    that fell back to the CPU; otherwise the CPU, with the reason in the description.
+    """
+    from services import gpu_coordinator
+
+    return gpu_coordinator.choose_device()
 
 
 _yolo_instance = None
@@ -74,7 +77,25 @@ def format_timestamp(seconds: float) -> str:
     return f"{minutes:02d}:{remaining:05.2f}"
 
 
-def run_cctv_detection_tracking(
+def run_cctv_detection_tracking(*args, **kwargs) -> Tuple[List[Dict[str, Any]], str, List[Dict[str, Any]]]:
+    """CCTV analysis as a shared-GPU batch job; repeated from the start on the CPU if the GPU runs out of memory.
+
+    See ``_run_cctv_detection_tracking`` for the parameters and return value.
+    """
+    from services import gpu_coordinator
+
+    return gpu_coordinator.run_with_cpu_retry("CCTV analysis", _run_cctv_detection_tracking, *args, **kwargs)
+
+
+# Trackers bundled with the installed Ultralytics (no download). Track IDs stay anonymous and ESTIMATED either way.
+TRACKERS = {
+    "bytetrack": "ByteTrack (default): fast, associates low-confidence boxes",
+    "botsort": "BoT-SORT: adds camera-motion compensation (sparse optical flow); ReID off, no extra model",
+    "ocsort": "OC-SORT: observation-centric recovery, aimed at occlusions and non-linear motion",
+}
+
+
+def _run_cctv_detection_tracking(
     video_path: str,
     video_id: str,
     source_name: str,
@@ -82,9 +103,10 @@ def run_cctv_detection_tracking(
     conf_threshold: float = 0.35,
     frame_interval_sec: float = 1.0,
     target_classes: Optional[List[str]] = None,
-    progress_callback: Optional[Callable[[float, str], None]] = None
+    progress_callback: Optional[Callable[[float, str], None]] = None,
+    tracker: str = "bytetrack",
 ) -> Tuple[List[Dict[str, Any]], str, List[Dict[str, Any]]]:
-    """Process CCTV recording with YOLOv8 and ByteTrack.
+    """Process CCTV recording with YOLOv8 and a tracker (ByteTrack by default; see TRACKERS).
     Returns:
     - detections: list of observation records
     - annotated_video_path: path to output annotated MP4 video
@@ -93,6 +115,8 @@ def run_cctv_detection_tracking(
     from services.gatekeeper import authorize_operation, validate_evidence_file
     from storage import db_manager
 
+    if tracker not in TRACKERS:
+        raise ValueError(f"Unknown tracker '{tracker}'; choose one of {', '.join(TRACKERS)}")
     if db_manager.get_source_by_id(video_id) is not None:
         decision = authorize_operation(video_id, "VIDEO_DETECTION")
         if not decision.allowed:
@@ -123,7 +147,11 @@ def run_cctv_detection_tracking(
     from services.media import media_processor
     out_video_name = f"{video_id}_annotated.mp4"
     out_video_path = ANNOTATED_VIDEOS_DIR / out_video_name
-    out_writer = media_processor.WebVideoWriter(str(out_video_path), fps, width, height)
+    # Written under a temporary name and moved into place only after a complete pass, so a stopped,
+    # failed or cancelled run never replaces the last complete annotated video with a partial one
+    # (the partial file keeps its .partial.mp4 name and is never listed as a result).
+    partial_video_path = ANNOTATED_VIDEOS_DIR / f"{video_id}_annotated.partial.mp4"
+    out_writer = media_processor.WebVideoWriter(str(partial_video_path), fps, width, height)
 
     detections: List[Dict[str, Any]] = []
     previews: List[Dict[str, Any]] = []
@@ -140,7 +168,7 @@ def run_cctv_detection_tracking(
                 results = model.track(
                     source=frame,
                     persist=True,
-                    tracker="bytetrack.yaml",
+                    tracker=f"{tracker}.yaml",
                     device=device,
                     imgsz=640,
                     conf=conf_threshold,
@@ -247,6 +275,7 @@ def run_cctv_detection_tracking(
     if progress_callback:
         progress_callback(1.0, f"Analysis complete: {frame_idx} frames processed.")
 
+    os.replace(partial_video_path, out_video_path)
     return detections, str(out_video_path), previews
 
 

@@ -10,6 +10,7 @@ Layout
     ui/         theme, shared components, page modules and views
 """
 
+import html
 import sys
 from pathlib import Path
 
@@ -20,16 +21,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from storage import db_manager  # noqa: E402
-from ui.state import device_info, init_session  # noqa: E402
+from ui.state import active_investigation_id, device_info, init_session, reset_case_scoped_state  # noqa: E402
 from ui.theme import apply_theme, render_html  # noqa: E402
 
 st.set_page_config(
     page_title="Crime Scene & CCTV Investigation",
     page_icon=":material/policy:",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",   # expanded on desktop, collapsed on phones (it covered the page)
 )
 apply_theme()
+db_manager.init_database()
 init_session()
 
 
@@ -45,12 +47,14 @@ navigation = st.navigation({
         page("ui/pages/find_workspace.py", "FIND — Object Finder", ":material/search:"),
         page("ui/pages/protect_workspace.py", "PROTECT — Live Security", ":material/shield:"),
     ],
-    "INVESTIGATE — Case": [
+    # INVESTIGATE: case, the Digital Forensics 2.0 foundation (six workstations), then the three intelligence
+    # divisions. Page files and URLs are unchanged; only the sidebar grouping says where each page belongs.
+    "Investigate · Case & Evidence": [
         page("ui/pages/dashboard.py", "Investigation dashboard", ":material/space_dashboard:"),
-        page("ui/pages/workstation.py", "Live CCTV & graph workstation", ":material/view_quilt:"),
         page("ui/pages/evidence_upload.py", "Evidence upload", ":material/upload_file:"),
+        page("ui/pages/repository.py", "Evidence repository", ":material/inventory_2:"),
     ],
-    "INVESTIGATE — Forensics 2.0": [
+    "Investigate · Forensics 2.0": [
         page("ui/pages/forensic_integrity.py", "Forensic integrity check", ":material/verified_user:"),
         page("ui/pages/acoustic_forensics.py", "Advanced acoustic forensics", ":material/hearing:"),
         page("ui/pages/coverage_analysis.py", "Camera blind-spots & gaps", ":material/visibility_off:"),
@@ -58,26 +62,37 @@ navigation = st.navigation({
         page("ui/pages/enhancement_studio.py", "Forensic enhancement studio", ":material/auto_fix_high:"),
         page("ui/pages/document_forensics.py", "Document & artifact forensics", ":material/document_scanner:"),
     ],
-    "INVESTIGATE — Analysis": [
+    "Investigate · Visual Intel": [
         page("ui/pages/cctv_analysis.py", "CCTV analysis", ":material/videocam:"),
-        page("ui/pages/audio_analysis.py", "Audio analysis", ":material/graphic_eq:"),
         page("ui/pages/image_evidence.py", "Image evidence", ":material/image:"),
     ],
-    "INVESTIGATE — Intelligence": [
-        page("ui/pages/repository.py", "Evidence repository", ":material/inventory_2:"),
-        page("ui/pages/evidence_graph.py", "Evidence graph", ":material/hub:"),
-        page("ui/pages/event_timeline.py", "Event timeline", ":material/timeline:"),
-        page("ui/pages/incident_reconstruction.py", "Incident reconstruction", ":material/manage_search:"),
+    "Investigate · Audio Intel": [
+        page("ui/pages/audio_analysis.py", "Audio analysis", ":material/graphic_eq:"),
     ],
-    "INVESTIGATE — Review & Report": [
+    "Investigate · Network & Graph": [
+        page("ui/pages/evidence_graph.py", "Evidence graph", ":material/hub:"),
+    ],
+    # Fusion layer across the three divisions, not a fourth division.
+    "Investigate · Correlation": [
+        page("ui/pages/event_timeline.py", "Event timeline (all modalities)", ":material/timeline:"),
+        page("ui/pages/workstation.py", "Multi-camera & graph workstation", ":material/view_quilt:"),
+    ],
+    "Investigate · 3D Reconstruction": [
+        page("ui/pages/incident_reconstruction.py", "Incident reconstruction (3D)", ":material/manage_search:"),
+    ],
+    "Investigate · Review & Reports": [
         page("ui/pages/review.py", "Investigator review", ":material/fact_check:"),
         page("ui/pages/reports.py", "Investigation reports", ":material/description:"),
+    ],
+    # Roadmap and product vision only (static content; proposed capabilities are labelled, nothing here is operational).
+    "Future Vision": [
+        page("ui/pages/future_vision.py", "Future Vision — TRACE-AI SENTINEL", ":material/explore:"),
     ],
     "Quality & Admin": [
         page("ui/pages/evaluation.py", "Evaluation benchmarks & viva", ":material/analytics:"),
         page("ui/pages/settings.py", "Settings", ":material/settings:"),
     ],
-})
+}, expanded=True)   # every page visible; the default folded 13 pages behind 'View more'
 
 with st.sidebar:
     if st.button("🏠 TRACE-AI Platform Hub", use_container_width=True, type="secondary"):
@@ -92,16 +107,38 @@ with st.sidebar:
     </div>
     """)
 
-    sources = db_manager.get_all_sources()
-    counts = {m: sum(1 for s in sources if s["modality"] == m) for m in ("CCTV", "Photo", "Audio")}
-    _, device_desc = device_info()
+    case_card_slot = st.empty()
 
-    render_html(f"""
+    st.divider()
+    st.caption("⚖️ **Standard Forensic Disclaimer**: AI detections and graph links are investigative leads. Final evidential determinations require human investigator confirmation.")
+
+# Top HUD Banner across all pages
+hud_slot = st.empty()
+_, device_desc = device_info()
+
+
+def draw_case_context() -> None:
+    """Draw the sidebar case card and the header for the investigation selected right now."""
+    case_id = active_investigation_id()
+    reset_case_scoped_state(case_id)
+    if case_id:
+        sources = db_manager.get_sources_for_case(case_id, exclude_test=True)
+        counts = {m: sum(1 for s in sources if s["modality"] == m) for m in ("CCTV", "Photo", "Audio")}
+        case_ref_label = html.escape(case_id)
+        counts_html = f"📹 <b>{counts['CCTV']}</b> CCTV &nbsp;·&nbsp; 📷 <b>{counts['Photo']}</b> Photo &nbsp;·&nbsp; 🎙️ <b>{counts['Audio']}</b> Audio"
+    else:
+        case_ref_label = "NO ACTIVE CASE"
+        # A rejected ID is not echoed back as if it named a case.
+        counts_html = ("Selected investigation not found" if st.session_state.get("active_investigation_id")
+                       else "No investigation selected")
+
+    with case_card_slot.container():
+        render_html(f"""
     <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
         <div style="font-size: 10px; color: #38bdf8; font-weight: 700; text-transform: uppercase; font-family: 'JetBrains Mono'; margin-bottom: 4px;">ACTIVE CASE DOSSIER</div>
-        <div style="font-size: 12px; font-weight: 600; color: #e2e8f0;">CASE REF: INV-2026-HQ-0941</div>
+        <div style="font-size: 12px; font-weight: 600; color: #e2e8f0;">CASE REF: {case_ref_label}</div>
         <div style="font-size: 11px; color: #94a3b8; margin-top: 4px;">
-            📹 <b>{counts['CCTV']}</b> CCTV &nbsp;·&nbsp; 📷 <b>{counts['Photo']}</b> Photo &nbsp;·&nbsp; 🎙️ <b>{counts['Audio']}</b> Audio
+            {counts_html}
         </div>
         <div style="margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); font-size: 10px; color: #10b981; display: flex; align-items: center; gap: 6px;">
             <span style="display:inline-block; width:6px; height:6px; border-radius:50%; background:#10b981; box-shadow:0 0 6px #10b981;"></span>
@@ -110,19 +147,21 @@ with st.sidebar:
     </div>
     """)
 
-    st.divider()
-    st.caption("⚖️ **Standard Forensic Disclaimer**: AI detections and graph links are investigative leads. Final evidential determinations require human investigator confirmation.")
-
-# Top HUD Banner across all pages
-render_html("""
+    with hud_slot.container():
+        render_html(f"""
 <div class="forensic-hud-bar">
     <div class="forensic-hud-badge">
         <span class="pulse-dot"></span>
         <span>TRACE-AI FORENSIC COMMAND CONSOLE</span>
     </div>
-    <div>CASE REF: <span style="color:#e2e8f0; font-weight:600;">INV-2026-HQ-0941</span></div>
-    <div>SYSTEM: <span style="color:#10b981; font-weight:600;">ENCRYPTED // WAL ACTIVE</span></div>
+    <div>CASE REF: <span style="color:#e2e8f0; font-weight:600;">{case_ref_label}</span></div>
+    <div>STORAGE: <span style="color:#94a3b8; font-weight:600;">LOCAL SQLITE // NOT ENCRYPTED</span></div>
 </div>
 """)
 
+
+draw_case_context()
 navigation.run()
+# A page can change the selection while it renders (a selector without a callback), and an upload
+# changes the counts. Redraw so the sidebar and header match the current investigation in this run.
+draw_case_context()

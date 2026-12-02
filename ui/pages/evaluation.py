@@ -358,8 +358,8 @@ def _run():
     history = list_results()
     if history:
         st.markdown("**Run history**")
-        st.dataframe(pd.DataFrame([{"Suite": r["suite"], "Measured": r["measured_at"],
-                                    "Dataset": r["dataset"].get("name"), "File": Path(r["_file"]).name}
+        st.dataframe(pd.DataFrame([{"Suite": r.get("suite"), "Measured": r.get("measured_at"),
+                                    "Dataset": (r.get("dataset") or {}).get("name"), "File": Path(r["_file"]).name}
                                    for r in reversed(history)]), hide_index=True, width="stretch")
 
 

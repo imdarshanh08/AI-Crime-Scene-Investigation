@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -153,12 +154,31 @@ def run_tests(path: str, exam_dir: Path, progress: Callable[[str, float], None] 
             "probe_error": pr.error, "frames": len(ff) if ff is not None else 0}
 
 
+def _resolve_source_id(path: str, context_ref: str = "") -> Optional[str]:
+    """Best-effort lookup of a registered source_id without inventing one."""
+    try:
+        from storage import db_manager
+
+        if context_ref:
+            src = db_manager.get_source_by_id(context_ref)
+            if src:
+                return str(src["source_id"])
+        norm = str(Path(path).resolve()) if Path(path).exists() else str(path)
+        for s in db_manager.get_all_sources():
+            sp = s.get("file_path") or ""
+            if sp == path or (sp and Path(sp).exists() and str(Path(sp).resolve()) == norm):
+                return str(s["source_id"])
+    except Exception:
+        pass
+    return None
+
+
 def _hash_test(sha_intake: str, sha_after: str, expected: Optional[str]) -> Tuple[TestResult, str]:
     status = "MATCH" if sha_after == sha_intake else "MISMATCH"
-    if expected and expected.lower() != sha_intake:
+    if expected and (expected.lower() != sha_intake.lower() or expected.lower() != sha_after.lower()):
         status = "MISMATCH"
     summary = (f"SHA-256 {sha_intake}. Re-computed after analysis: {'identical' if sha_after == sha_intake else 'DIFFERENT'}."
-               + (f" Previously registered hash {'matches' if expected.lower() == sha_intake else 'DOES NOT match'}."
+               + (f" Previously registered hash {'matches' if expected.lower() == sha_intake.lower() and expected.lower() == sha_after.lower() else 'DOES NOT match'}."
                   if expected else "")
                + " A hash proves the file is unchanged since hashing, not that it was genuine before upload.")
     metrics = {"sha256_at_intake": sha_intake, "sha256_after_analysis": sha_after,
@@ -179,33 +199,149 @@ def _summary(res: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _execute(exam_id: str, path: str, sha_intake: str, expected_sha: Optional[str], classify_audio: bool,
-             recorded_start: str) -> None:
-    exam_dir = FORENSICS_DIR / exam_id
-    try:
-        def prog(stage, p):
-            store.update_progress(exam_id, stage, p)
+@dataclass(frozen=True)
+class WorkerExecutionContext:
+    """Immutable snapshot of database and output targets captured at submission time."""
+    exam_id: str
+    master_db_path: Path
+    forensics_dir: Path
+    source_path: Path
+    sha256_at_intake: str
+    expected_sha256: Optional[str]
+    classify_audio: bool
+    recorded_start: str
+    source_id: Optional[str] = None
+    is_simulation: bool = False
 
-        prog("Metadata", 0.05)
-        res = run_tests(path, exam_dir, prog, classify_audio, recorded_start)
-        prog("Assessment", 0.95)
-        sha_after = sha256_file(path)
-        hash_result, hash_status = _hash_test(sha_intake, sha_after, expected_sha)
-        tests = [hash_result] + res["tests"]
-        store.save_results(exam_id, tests, res["assessment"], res["reason"], _summary(res), sha_after, hash_status)
-    except FileNotFoundError:
-        log.warning("examination %s: file removed before the examination finished (%s)", exam_id, path)
-        store.mark_failed(exam_id, "The video file was removed or moved before the examination finished, so no "
-                                   "assessment could be made.")
-    except Exception as exc:
-        log.exception("examination %s failed", exam_id)
-        store.mark_failed(exam_id, f"The examination could not be completed ({type(exc).__name__}: {exc}).")
+
+_LAST_WORKER_ERRORS: List[Tuple[str, str]] = []
+_ACTIVE_FUTURES: List[Any] = []
+_FUTURES_LOCK = threading.Lock()
+
+
+def get_worker_errors() -> List[Tuple[str, str]]:
+    """Return recorded (exam_id, error_message) pairs from failed worker error-logging."""
+    with _FUTURES_LOCK:
+        return list(_LAST_WORKER_ERRORS)
+
+
+def clear_worker_errors() -> None:
+    with _FUTURES_LOCK:
+        _LAST_WORKER_ERRORS.clear()
+
+
+def _execute(ctx: WorkerExecutionContext) -> None:
+    from storage import db_manager
+
+    exam_id = ctx.exam_id
+    path = str(ctx.source_path)
+    sha_intake = ctx.sha256_at_intake
+    expected_sha = ctx.expected_sha256
+    classify_audio = ctx.classify_audio
+    recorded_start = ctx.recorded_start
+    source_id = ctx.source_id
+    captured_db = ctx.master_db_path
+    exam_dir = ctx.forensics_dir / exam_id
+
+    def _safe_mark_failed(msg: str) -> None:
+        try:
+            store.mark_failed(exam_id, msg, db_path=captured_db)
+        except Exception as mark_exc:
+            err_detail = f"{msg} | secondary failure logging error: {type(mark_exc).__name__}: {mark_exc}"
+            log.error("examination %s: failed to record failure in captured DB %s: %s", exam_id, captured_db, mark_exc)
+            with _FUTURES_LOCK:
+                _LAST_WORKER_ERRORS.append((exam_id, err_detail))
+
+    with db_manager.scoped_master_db(captured_db):
+        # Claim the job atomically: a cancel and a start can never both succeed.
+        if not store.claim_for_run(exam_id, db_path=captured_db):
+            current = store.get_examination(exam_id) or {}
+            if current.get("status") == "CANCELLED":
+                log.info("examination %s was cancelled before it started", exam_id)
+                return
+        try:
+            from services.gatekeeper.gatekeeper import escalate_hash_mismatch
+
+            def prog(stage, p):
+                store.update_progress(exam_id, stage, p, db_path=captured_db)
+
+            sha_pre = sha256_file(path)
+            if expected_sha and (sha_pre.lower() != expected_sha.lower() or sha_intake.lower() != expected_sha.lower()):
+                inc = escalate_hash_mismatch(
+                    source_id=source_id or "",
+                    expected_sha256=expected_sha,
+                    actual_sha256=sha_pre,
+                    stage="PRE_EXAMINATION",
+                    exam_id=exam_id,
+                    reason="File hash mismatch before forensic examination; normal processing halted.",
+                )
+                hash_result, _ = _hash_test(sha_intake, sha_pre, expected_sha)
+                hash_result.metrics["integrity_incident"] = inc
+                store.save_results(
+                    exam_id, [hash_result], ASSESS_INCONCLUSIVE,
+                    "Pre-examination SHA-256 mismatch detected; file quarantined and examination halted.",
+                    {"tests": {"T01_hash": COMPLETED}, "strong": 0, "moderate": 0, "failed_or_skipped": []},
+                    sha_pre, "MISMATCH", db_path=captured_db,
+                )
+                return
+
+            prog("Metadata", 0.05)
+            res = run_tests(path, exam_dir, prog, classify_audio, recorded_start)
+            prog("Assessment", 0.95)
+            sha_after = sha256_file(path)
+            hash_result, hash_status = _hash_test(sha_intake, sha_after, expected_sha)
+            if hash_status == "MISMATCH":
+                inc = escalate_hash_mismatch(
+                    source_id=source_id or "",
+                    expected_sha256=expected_sha or sha_intake,
+                    actual_sha256=sha_after,
+                    stage="POST_EXAMINATION",
+                    exam_id=exam_id,
+                    reason="File hash changed during or after forensic examination.",
+                )
+                hash_result.metrics["integrity_incident"] = inc
+            tests = [hash_result] + res["tests"]
+            store.save_results(
+                exam_id, tests, res["assessment"], res["reason"], _summary(res), sha_after, hash_status,
+                db_path=captured_db,
+            )
+        except FileNotFoundError as exc:
+            log.warning("examination %s: file/DB missing (%s)", exam_id, exc)
+            _safe_mark_failed(
+                f"The video file or captured database was unavailable before the examination finished ({exc})."
+            )
+        except Exception as exc:
+            log.exception("examination %s failed", exam_id)
+            _safe_mark_failed(f"The examination could not be completed ({type(exc).__name__}: {exc}).")
 
 
 # ---------------------------------------------------------------------------
 # Queue
 # ---------------------------------------------------------------------------
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="forensics")
+FINISHED_STATES = ("COMPLETED", "FAILED", "CANCELLED")
+
+
+def cancel_queued(exam_id: str, actor: str = "Self-declared Investigator", reason: str = "") -> bool:
+    """Cancel an examination that has not started yet; audited, and recorded in the custody chain of its case."""
+    from storage import db_manager
+
+    ex = store.get_examination(exam_id)
+    if not ex:
+        raise ValueError(f"Unknown examination {exam_id}")
+    why = reason.strip() or "Cancelled by the investigator before it started."
+    if not store.cancel_if_queued(exam_id, why):
+        return False
+    source_id = _resolve_source_id(str(ex.get("file_path") or ""), str(ex.get("context_ref") or ""))
+    db_manager.log_investigator_action("Forensic examination cancelled before it started", "ForensicExamination",
+                                       exam_id, f"{ex.get('file_name')}: {why} ({actor}, self-declared)")
+    src = db_manager.get_source_by_id(source_id) if source_id else None
+    if src and src.get("investigation_id"):
+        from services.gatekeeper.gatekeeper import record_custody_event
+
+        record_custody_event(src["investigation_id"], source_id, f"{actor} (self-declared)", "EXAM_CANCELLED",
+                             sha256_before=str(ex.get("sha256_at_intake") or ""), details=f"{exam_id}: {why}")
+    return True
 _PROCESS_START = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 _recover_lock = threading.Lock()
 _recovered = False
@@ -229,19 +365,43 @@ def submit_file(path: str | Path, context: str, context_ref: str = "", batch_id:
                 is_simulation: bool = False, expected_sha256: Optional[str] = None, classify_audio: bool = True,
                 recorded_start: str = "") -> str:
     """Hash the file now (chain of custody starts here), record it, and queue the full examination."""
+    from storage import db_manager
+
     _recover_once()
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(str(p))
     sha = sha256_file(p)
+    source_id = _resolve_source_id(str(p), context_ref)
+    if not expected_sha256 and source_id:
+        src = db_manager.get_source_by_id(source_id)
+        if src and src.get("sha256_hash"):
+            expected_sha256 = str(src["sha256_hash"])
+    captured_db = Path(db_manager.MASTER_DB_PATH).resolve()
+    captured_dir = Path(FORENSICS_DIR).resolve()
     exam_id = f"FX-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6].upper()}"
     store.create_examination({
         "exam_id": exam_id, "batch_id": batch_id or "", "context": context, "context_ref": context_ref,
         "is_simulation": int(is_simulation), "file_name": p.name, "file_path": str(p),
         "file_size_bytes": p.stat().st_size, "sha256_at_intake": sha, "status": "QUEUED", "stage": "Queued",
         "progress": 0.0, "engine_version": ENGINE_VERSION,
-    })
-    _executor.submit(_execute, exam_id, str(p), sha, expected_sha256, classify_audio, recorded_start)
+    }, db_path=captured_db)
+    ctx = WorkerExecutionContext(
+        exam_id=exam_id,
+        master_db_path=captured_db,
+        forensics_dir=captured_dir,
+        source_path=p.resolve(),
+        sha256_at_intake=sha,
+        expected_sha256=expected_sha256,
+        classify_audio=classify_audio,
+        recorded_start=recorded_start,
+        source_id=source_id,
+        is_simulation=bool(is_simulation),
+    )
+    fut = _executor.submit(_execute, ctx)
+    with _FUTURES_LOCK:
+        _ACTIVE_FUTURES[:] = [f for f in _ACTIVE_FUTURES if not f.done()]
+        _ACTIVE_FUTURES.append(fut)
     return exam_id
 
 
@@ -252,13 +412,43 @@ def submit_files(paths: Iterable[Tuple[str, str]], context: str, is_simulation: 
     return batch, ids
 
 
-def examine_now(path: str | Path, out_dir: Optional[Path] = None, classify_audio: bool = True) -> Dict[str, Any]:
+def examine_now(path: str | Path, out_dir: Optional[Path] = None, classify_audio: bool = True,
+                expected_sha256: Optional[str] = None, source_id: Optional[str] = None) -> Dict[str, Any]:
     """Synchronous examination without database writes (validation, CLI)."""
+    from services.gatekeeper.gatekeeper import escalate_hash_mismatch
+
     p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(str(p))
     sha = sha256_file(p)
+    sid = source_id or _resolve_source_id(str(p))
+    if expected_sha256 and sha.lower() != expected_sha256.lower():
+        inc = escalate_hash_mismatch(
+            source_id=sid or "",
+            expected_sha256=expected_sha256,
+            actual_sha256=sha,
+            stage="STANDALONE_PRE_EXAMINATION",
+            reason="Standalone examination detected SHA-256 mismatch before analysis.",
+        )
+        hash_result, _ = _hash_test(sha, sha, expected_sha256)
+        return {
+            "tests": [hash_result], "assessment": ASSESS_INCONCLUSIVE,
+            "reason": "Pre-examination SHA-256 mismatch detected; examination halted.",
+            "hash_status": "MISMATCH", "integrity_incident": inc,
+            "summary": {"tests": {"T01_hash": COMPLETED}, "strong": 0, "moderate": 0, "failed_or_skipped": []},
+        }
     out_dir = out_dir or (FORENSICS_DIR / "adhoc" / p.stem)
     res = run_tests(str(p), out_dir, classify_audio=classify_audio)
-    hash_result, hash_status = _hash_test(sha, sha256_file(p), None)
+    sha_after = sha256_file(p)
+    hash_result, hash_status = _hash_test(sha, sha_after, expected_sha256)
+    if hash_status == "MISMATCH":
+        res["integrity_incident"] = escalate_hash_mismatch(
+            source_id=sid or "",
+            expected_sha256=expected_sha256 or sha,
+            actual_sha256=sha_after,
+            stage="STANDALONE_POST_EXAMINATION",
+            reason="Standalone examination detected SHA-256 mismatch after analysis.",
+        )
     res["tests"] = [hash_result] + res["tests"]
     res["hash_status"] = hash_status
     res["summary"] = _summary(res)
@@ -267,6 +457,8 @@ def examine_now(path: str | Path, out_dir: Optional[Path] = None, classify_audio
 
 def verify_hash(exam_id: str) -> str:
     """Re-hash the stored file against the intake hash (chain-of-custody check)."""
+    from services.gatekeeper.gatekeeper import escalate_hash_mismatch
+
     ex = store.get_examination(exam_id)
     if ex is None:
         raise ValueError("Unknown examination")
@@ -277,6 +469,16 @@ def verify_hash(exam_id: str) -> str:
     now = sha256_file(p)
     status = "MATCH" if now == ex["sha256_at_intake"] else "MISMATCH"
     store.record_hash_check(exam_id, now, status)
+    if status == "MISMATCH":
+        sid = _resolve_source_id(str(p), ex.get("context_ref") or "")
+        escalate_hash_mismatch(
+            source_id=sid or "",
+            expected_sha256=ex["sha256_at_intake"],
+            actual_sha256=now,
+            stage="VERIFY_HASH",
+            exam_id=exam_id,
+            reason="Post-examination hash verification mismatch.",
+        )
     return status
 
 
@@ -285,12 +487,21 @@ def wait_for(exam_ids: List[str], timeout: float = 600.0) -> None:
     end = time.time() + timeout
     while time.time() < end:
         states = [store.get_examination(e)["status"] for e in exam_ids]
-        if all(s in ("COMPLETED", "FAILED") for s in states):
+        if all(s in FINISHED_STATES for s in states):
             return
         time.sleep(0.5)
     raise TimeoutError("examinations did not finish")
 
 
 def drain(timeout: float = 600.0) -> None:
-    """Wait until every queued examination has finished (single worker: a no-op task runs last)."""
-    _executor.submit(lambda: None).result(timeout=timeout)
+    """Wait until every queued examination has finished; raises TimeoutError on timeout."""
+    deadline = time.time() + timeout
+    with _FUTURES_LOCK:
+        pending = list(_ACTIVE_FUTURES)
+    for fut in pending:
+        remaining = max(0.01, deadline - time.time())
+        fut.result(timeout=remaining)
+    remaining = max(0.01, deadline - time.time())
+    _executor.submit(lambda: None).result(timeout=remaining)
+    with _FUTURES_LOCK:
+        _ACTIVE_FUTURES[:] = [f for f in _ACTIVE_FUTURES if not f.done()]

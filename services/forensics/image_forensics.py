@@ -155,9 +155,13 @@ def run_image_forensic_audit(
     image_path: str,
     source_id: str,
     expected_sha256: Optional[str] = None,
-    investigation_id: str = "INV-2026-HQ-0941",
+    investigation_id: str = "",
 ) -> Dict[str, Any]:
     """Execute complete read-only Digital Forensics 2.0 screening on an image file."""
+    from storage import db_manager as _db
+
+    # A registered source decides the case; there is no default investigation.
+    investigation_id = (_db.get_source_by_id(source_id) or {}).get("investigation_id") or investigation_id
     p = Path(image_path)
     if not p.is_file():
         raise FileNotFoundError(f"Image file not found: {image_path}")

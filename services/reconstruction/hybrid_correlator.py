@@ -100,10 +100,12 @@ def save_reconstruction_session(
     voice_transcript_en: str = "",
     voice_language: str = "",
     recon_id: str | None = None,
+    investigation_id: str = "",
 ) -> str:
     """Persist a Hybrid 3D Reconstruction session and all its events into SQLite."""
     payload = {
         "recon_id": recon_id,
+        "investigation_id": investigation_id,
         "title": title,
         "mode": mode,
         "scene_type": scene_type,

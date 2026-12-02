@@ -13,7 +13,9 @@ import pandas as pd
 import streamlit as st
 
 from services.forensics.coverage_analyzer import coverage_timeline, run_coverage_gap_audit
-from storage.db_manager import get_all_sources, get_coverage_gaps
+from storage.db_manager import get_coverage_gaps
+from ui import case_scope
+from ui.state import active_investigation_id
 from ui.theme import forensic_card, inject_theme, render_hero_header, render_html
 
 
@@ -34,18 +36,29 @@ def render() -> None:
         """
     )
 
+    case_id = active_investigation_id()
+    if not case_id:
+        st.info("No active investigation selected. Select or create an investigation in Evidence Upload.")
+        st.page_link("ui/pages/evidence_upload.py", label="Select or create investigation", icon=":material/folder_open:")
+        return
+
+    sources = case_scope.sources(case_id)
     col_btn1, col_btn2 = st.columns([3, 1])
     with col_btn1:
-        st.write("Scan all registered CCTV feeds and tracking trajectories for blind spots, stream interruptions, and unobserved intervals.")
+        st.write(f"Scan CCTV feeds and tracking trajectories in case `{case_id}` for blind spots, stream interruptions, and unobserved intervals.")
+        if sources:
+            st.caption("Sources in audit scope: " + ", ".join(f"{s.get('camera_id', '?')} ({s.get('source_name', s['source_id'])})" for s in sources))
     with col_btn2:
-        if st.button("⚡ Audit Coverage Gaps", type="primary", use_container_width=True):
+        if st.button("⚡ Audit Coverage Gaps", type="primary", use_container_width=True, key=f"btn_audit_coverage_{case_id}"):
             with st.spinner("Analyzing camera timelines, packet continuity, and inter-camera handovers..."):
-                res = run_coverage_gap_audit()
-                st.success(f"Audit complete! Identified {res['total_gaps']} coverage gaps across {len(res['camera_stats'])} cameras.")
-                st.rerun()
+                try:
+                    res = run_coverage_gap_audit(investigation_id=case_id)
+                    st.success(f"Audit complete! Identified {res['total_gaps']} coverage gaps across {len(res['camera_stats'])} cameras ({res['total_sources']} source(s)).")
+                    st.rerun()
+                except ValueError as e:
+                    st.error(str(e))
 
-    gaps = get_coverage_gaps()
-    sources = get_all_sources()
+    gaps = get_coverage_gaps(investigation_id=case_id)
 
     st.subheader("Recording coverage across cameras")
     tl = coverage_timeline(sources)

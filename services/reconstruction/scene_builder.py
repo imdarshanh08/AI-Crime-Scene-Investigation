@@ -47,8 +47,12 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
         ],
         "anchors": {
             "rear entrance": (-4.0, -4.0),
+            "rear door": (-4.0, -4.0),
+            "back door": (-4.0, -4.0),
+            "back entrance": (-4.0, -4.0),
             "entrance": (-4.0, -4.0),
             "main door": (4.2, 4.0),
+            "main entrance": (4.2, 4.0),
             "exit": (4.2, 4.0),
             "door": (4.2, 4.0),
             "table": (0.0, 0.85),
@@ -244,8 +248,9 @@ def resolve_location_coords(location_text: str, scene_config: Dict[str, Any], fa
     """Map a natural-language location phrase to (x, z) coordinates in the scene."""
     anchors: Dict[str, Tuple[float, float]] = scene_config.get("anchors", {})
     low = (location_text or "").lower().strip()
-    for key, coords in anchors.items():
+    for key in sorted(anchors.keys(), key=len, reverse=True):
         if key in low:
+            coords = anchors[key]
             return float(coords[0]), float(coords[1])
     # Deterministic fallback spread so events don't all stack at (0,0)
     w = float(scene_config.get("floor", {}).get("width", 12.0))

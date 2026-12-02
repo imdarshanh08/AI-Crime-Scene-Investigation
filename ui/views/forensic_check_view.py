@@ -18,6 +18,7 @@ from services.forensics import examination as FX
 from services.forensics.findings import ASSESSMENT_LABELS, ASSESSMENT_MEANING, TEST_TITLES, fmt_time
 from storage import db_manager
 from storage import forensic_store as store
+from ui import case_scope
 
 OUTCOME_STYLE = {
     "NO_ANOMALY": ("#14532d", "#86efac", "check_circle"),
@@ -35,6 +36,8 @@ def _label(row) -> str:
         return f"Examining: {row['stage'] or 'queued'} ({int((row['progress'] or 0) * 100)}%)"
     if row["status"] == "FAILED":
         return "Inconclusive (examination failed)"
+    if row["status"] == "CANCELLED":
+        return "Cancelled before it started"
     lab = ASSESSMENT_LABELS.get(row["assessment"], row["assessment"])
     return ("FILE INTEGRITY MISMATCH · " + lab) if row.get("hash_status") == "MISMATCH" else lab
 
@@ -42,7 +45,7 @@ def _label(row) -> str:
 def results_table(exams: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for _, r in exams.iterrows():
-        done = r["status"] in ("COMPLETED", "FAILED")
+        done = r["status"] in FX.FINISHED_STATES
         rows.append({"Video": r["file_name"], "Forensic result": _label(r),
                      "Anomalies": int(r["findings_count"] or 0) if done and r["assessment"] != "INCONCLUSIVE" else None,
                      "Action": ACTION.get(r["assessment"], "Wait") if done else "Wait",
@@ -68,8 +71,18 @@ def _poll_table(exam_ids: List[str], key: str) -> Optional[str]:
     return df.iloc[sel[0]]["Exam ID"] if sel else None
 
 
-def render_integrity_panel(exam_ids: List[str], key: str, title: str = "Forensic integrity check") -> None:
-    """Live results table for a set of examinations, with the selected one expanded below."""
+def _allowed(exam_id: str, case_id: Optional[str]) -> bool:
+    """``case_id`` None means the caller is not case-scoped (FIND and PROTECT)."""
+    return case_id is None or case_scope.examination_in_case(exam_id, case_id)
+
+
+def render_integrity_panel(exam_ids: List[str], key: str, title: str = "Forensic integrity check",
+                           case_id: Optional[str] = None) -> None:
+    """Live results table for a set of examinations, with the selected one expanded below.
+
+    With ``case_id``, only that investigation's examinations are shown or can be acted on.
+    """
+    exam_ids = [e for e in exam_ids if _allowed(e, case_id)]
     if not exam_ids:
         return
     st.markdown(f"##### {html.escape(title)}")
@@ -79,7 +92,7 @@ def render_integrity_panel(exam_ids: List[str], key: str, title: str = "Forensic
         picked = _poll_table(exam_ids, key)
         st.session_state[f"fx_pick_{key}"] = picked
         exams = [store.get_examination(e) for e in exam_ids]
-        if all(e and e["status"] in ("COMPLETED", "FAILED") for e in exams):
+        if all(e and e["status"] in FX.FINISHED_STATES for e in exams):
             st.session_state[f"fx_done_{key}"] = True
             st.rerun()  # one full rerun: stops polling and shows the results immediately
 
@@ -90,7 +103,10 @@ def render_integrity_panel(exam_ids: List[str], key: str, title: str = "Forensic
     picked = st.session_state.get(f"fx_pick_{key}") or (exam_ids[0] if len(exam_ids) == 1 else None)
     batch = (store.get_examination(exam_ids[0]) or {}).get("batch_id")
     if len(exam_ids) > 1 and batch and st.session_state.get(f"fx_done_{key}"):
-        if st.button("Create combined batch report (PDF)", key=f"fx_batch_{key}"):
+        # A combined report prints every exam in the batch, so every one must belong to this case.
+        whole_batch = case_id is None or all(
+            _allowed(e, case_id) for e in store.list_examinations(batch_id=batch)["exam_id"])
+        if whole_batch and st.button("Create combined batch report (PDF)", key=f"fx_batch_{key}"):
             from services.forensics.report import batch_pdf
 
             path = batch_pdf(batch)
@@ -99,7 +115,7 @@ def render_integrity_panel(exam_ids: List[str], key: str, title: str = "Forensic
     if picked:
         ex = store.get_examination(picked)
         if ex and ex["status"] in ("COMPLETED", "FAILED"):
-            render_exam_detail(picked, key)
+            render_exam_detail(picked, key, case_id=case_id)
         elif ex:
             st.info(f"{ex['file_name']} is still being examined ({ex['stage']}).")
     elif len(exam_ids) > 1:
@@ -196,9 +212,9 @@ def _frame_examiner(ex: dict, findings: pd.DataFrame, duration: float, key: str)
                    "The evidence video was not modified.")
 
 
-def render_exam_detail(exam_id: str, key: str = "") -> None:
+def render_exam_detail(exam_id: str, key: str = "", case_id: Optional[str] = None) -> None:
     ex = store.get_examination(exam_id)
-    if not ex:
+    if not ex or not _allowed(exam_id, case_id):
         st.warning("Examination not found.")
         return
     key = f"{key}_{exam_id}"
@@ -229,7 +245,9 @@ def render_exam_detail(exam_id: str, key: str = "") -> None:
             start = int(jump) if jump is not None else 0
             if jump is not None:
                 st.caption(f"Jumped to {fmt_time(jump)}.")
-            st.video(path, start_time=start)
+            from ui.components import video_preview
+
+            video_preview(path, start_time=start)
     with t_tests:
         st.dataframe(pd.DataFrame([{"Test": TEST_TITLES.get(t["test_key"], t["title"]), "Status": t["status"],
                                     "Result": t["summary"], "Time (s)": t["duration_s"]} for t in tests]),
@@ -271,10 +289,10 @@ def render_exam_detail(exam_id: str, key: str = "") -> None:
     with t_rev:
         c1, c2 = st.columns([1, 1])
         with c1:
-            if st.button("Re-verify SHA-256 now", key=f"fx_rehash_{key}"):
+            if st.button("Re-verify SHA-256 now", key=f"fx_rehash_{key}") and _allowed(exam_id, case_id):
                 status = FX.verify_hash(exam_id)
                 (st.success if status == "MATCH" else st.error)(f"Hash check: {status}")
-            if st.button("Create PDF report", key=f"fx_pdf_{key}"):
+            if st.button("Create PDF report", key=f"fx_pdf_{key}") and _allowed(exam_id, case_id):
                 from services.forensics.report import exam_pdf
 
                 p = exam_pdf(exam_id)
@@ -285,14 +303,19 @@ def render_exam_detail(exam_id: str, key: str = "") -> None:
             status = st.selectbox("Investigator review", db_manager.REVIEW_STATUSES,
                                   index=db_manager.REVIEW_STATUSES.index(cur) if cur in db_manager.REVIEW_STATUSES else 0)
             notes = st.text_area("Comments", value=ex.get("reviewer_notes") or "")
-            if st.form_submit_button("Save review"):
+            if st.form_submit_button("Save review") and _allowed(exam_id, case_id):
                 store.set_review(exam_id, status, notes)
                 st.toast("Review saved to the audit trail.")
                 st.rerun()
 
 
-def examination_history(context: Optional[str] = None, key: str = "hist") -> None:
-    exams = store.list_examinations(context=context)
+def examination_history(context: Optional[str] = None, key: str = "hist", case_id: Optional[str] = None) -> None:
+    if case_id is None:
+        exams = store.list_examinations(context=context)
+    else:
+        exams = case_scope.examinations(case_id)
+        if context and not exams.empty:
+            exams = exams[exams["context"] == context]
     if exams.empty:
         st.caption("No examinations yet.")
         return
@@ -300,7 +323,7 @@ def examination_history(context: Optional[str] = None, key: str = "hist") -> Non
                           selection_mode="single-row", key=f"fx_hist_{key}")
     rows = picked.selection.rows if picked and picked.selection else []
     if rows:
-        render_exam_detail(exams.iloc[rows[0]]["exam_id"], key)
+        render_exam_detail(exams.iloc[rows[0]]["exam_id"], key, case_id=case_id)
 
 
 def render_file_status(file_path: str, context: str, context_ref: str, key: str, is_simulation: bool = False) -> None:
@@ -315,6 +338,14 @@ def render_file_status(file_path: str, context: str, context_ref: str, key: str,
         return
     if ex["status"] in ("QUEUED", "RUNNING"):
         st.caption(f"Forensic integrity: examination in progress ({ex['stage']}, {int((ex['progress'] or 0) * 100)}%).")
+        return
+    if ex["status"] == "CANCELLED":   # nothing was examined: never shown as an assessment
+        c1, c2 = st.columns([3, 1])
+        c1.caption(f"Forensic integrity: examination `{ex['exam_id']}` was cancelled before it started; "
+                   "nothing was examined.")
+        if c2.button("Examine now", key=f"fx_status_run_{key}"):
+            FX.submit_file(file_path, context, context_ref, is_simulation=is_simulation)
+            st.rerun()
         return
     label = ASSESSMENT_LABELS.get(ex["assessment"], ex["assessment"])
     if ex.get("hash_status") == "MISMATCH":

@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.helpers import isolate_real_database, restore_real_database
+
 from services.forensics.unified_orchestrator import CONTROLLED_STATUSES, run_unified_forensic_examination
 from services.gatekeeper.gatekeeper import (
     DuplicateJobError,
@@ -30,7 +32,6 @@ from services.media.intake import register_upload
 from services.protect.protect_engine import get_live_monitor_registry, process_protect_stream_sample
 from storage import db_manager, forensic_store
 from ui.pages import evidence_graph, protect_workspace
-from tests.helpers import isolate_real_database, restore_real_database
 
 
 def setUpModule():

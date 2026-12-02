@@ -130,9 +130,23 @@ def interval_gap(start_a, end_a, start_b, end_b):
     return 0.0
 
 
-def generate_cross_camera_links(max_gap_seconds=60):
+def generate_cross_camera_links(max_gap_seconds=60, *, investigation_id):
 
-    events = get_reconstructed_events()
+    if not investigation_id or not db_manager.get_investigation(investigation_id):
+        raise ValueError("Select an investigation before looking for links.")
+
+    case_sources = {
+        str(s["source_id"])
+        for s in db_manager.get_sources_for_case(investigation_id, exclude_test=False)
+    }
+    if not case_sources:
+        return 0
+
+    events = get_reconstructed_events(
+        active_only=True,
+        authorized_source_ids=sorted(case_sources),
+        investigation_id=investigation_id,
+    )
 
     if events is None or events.empty:
         return 0
@@ -314,12 +328,32 @@ def generate_cross_camera_links(max_gap_seconds=60):
 # RETRIEVE LINKS
 # ============================================================
 
-def get_links(active_events_only=True):
+_LINK_COLUMNS = [
+    "link_id",
+    "event_a",
+    "event_b",
+    "source_a",
+    "source_b",
+    "category",
+    "event_a_time",
+    "event_b_time",
+    "time_gap_seconds",
+    "explanation",
+    "review_status",
+    "reviewer_notes",
+    "created_at",
+    "updated_at",
+]
 
+
+def _get_links_global_internal(active_events_only=True):
+    """Internal-only global link reader for explicit global graph diagnostics.
+
+    Must never be exposed as an implicit fallback in get_links() or UI callers.
+    """
     initialise_database()
 
     with get_connection() as conn:
-
         rows = conn.execute("""
             SELECT * FROM cross_camera_links
             ORDER BY time_gap_seconds ASC
@@ -327,9 +361,8 @@ def get_links(active_events_only=True):
 
     links = pd.DataFrame([dict(row) for row in rows])
 
-    # Links whose events were superseded by a later reconstruction are stale.
     if active_events_only and not links.empty:
-        events = get_reconstructed_events(active_only=True)
+        events = get_reconstructed_events(active_only=True, allow_global=True)
         active_ids = set(events["event_id"].astype(str)) if not events.empty else set()
         links = links[
             links["event_a"].astype(str).isin(active_ids)
@@ -339,14 +372,95 @@ def get_links(active_events_only=True):
     return links
 
 
+def get_links(active_events_only=True, *, authorized_source_ids=None, investigation_id=None):
+    from services.events import event_reconstruction as _ER
+
+    scope_sids = _ER._resolve_scope(
+        authorized_source_ids=authorized_source_ids,
+        investigation_id=investigation_id,
+        allow_global=False,
+        require_non_empty=(authorized_source_ids is not None),
+    )
+    if not scope_sids:
+        return pd.DataFrame(columns=_LINK_COLUMNS)
+
+    initialise_database()
+
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT * FROM cross_camera_links
+            ORDER BY time_gap_seconds ASC
+        """).fetchall()
+
+    links = pd.DataFrame([dict(row) for row in rows])
+    if links.empty:
+        return links
+
+    events = get_reconstructed_events(
+        active_only=active_events_only,
+        authorized_source_ids=scope_sids,
+        investigation_id=investigation_id,
+    )
+    scoped_ids = set(events["event_id"].astype(str)) if not events.empty else set()
+    return links[
+        links["event_a"].astype(str).isin(scoped_ids)
+        & links["event_b"].astype(str).isin(scoped_ids)
+    ]
+
+
 # ============================================================
 # INVESTIGATOR REVIEW
 # ============================================================
 
-def review_link(link_id, new_status, notes):
+def _link_sources(link_id, *, conn=None):
+    """Targeted lookup of the two event source IDs for ``link_id`` (no global event read)."""
+    from services.events import event_reconstruction as _ER
+
+    if conn is not None:
+        row = conn.execute(
+            "SELECT event_a, event_b FROM cross_camera_links WHERE link_id = ?",
+            (link_id,),
+        ).fetchone()
+    else:
+        with get_connection() as local_conn:
+            row = local_conn.execute(
+                "SELECT event_a, event_b FROM cross_camera_links WHERE link_id = ?",
+                (link_id,),
+            ).fetchone()
+    if row is None:
+        raise ValueError("Link not found.")
+
+    ea = str(row["event_a"] or "").strip()
+    eb = str(row["event_b"] or "").strip()
+    target_ids = [eid for eid in (ea, eb) if eid]
+    by_event = {}
+    if target_ids:
+        _ER.initialise_database()
+        marks = ",".join("?" * len(target_ids))
+        with _ER.get_connection() as ev_conn:
+            ev_rows = ev_conn.execute(
+                f"SELECT event_id, source_id FROM reconstructed_events WHERE event_id IN ({marks})",
+                tuple(target_ids),
+            ).fetchall()
+        by_event = {
+            str(r["event_id"]): str(r["source_id"] or "").strip()
+            for r in ev_rows
+        }
+    return [by_event.get(ea, "") if ea else "", by_event.get(eb, "") if eb else ""]
+
+
+def review_link(link_id, new_status, notes, investigation_id=None):
 
     if new_status not in REVIEW_STATUSES:
         raise ValueError("Invalid review status.")
+
+    if investigation_id is not None:
+        cid = str(investigation_id or "").strip()
+        if not cid:
+            raise ValueError("Invalid investigation ID.")
+        db_manager.assert_investigation_exists(cid)
+    else:
+        cid = None
 
     now = datetime.now().isoformat(
         sep=" ",
@@ -363,6 +477,26 @@ def review_link(link_id, new_status, notes):
 
         if existing is None:
             raise ValueError("Link not found.")
+
+        ends = _link_sources(link_id, conn=conn)
+        if len(ends) != 2 or any(not end for end in ends):
+            raise ValueError("Link endpoints could not be resolved to valid events and sources.")
+
+        owners = db_manager.get_record_cases(ends)
+        for end in ends:
+            end_owners = {o for o in owners.get(end, set()) if o}
+            if len(end_owners) != 1:
+                raise ValueError(f"Link endpoint '{end}' does not have an unambiguous investigation owner.")
+
+        if db_manager.records_span_cases(*ends):
+            raise ValueError(
+                "A link between two different investigations cannot be approved."
+                if new_status == "Approved"
+                else "A link between two different investigations cannot be reviewed."
+            )
+
+        if cid is not None and any(owners.get(end) != {cid} for end in ends):
+            raise ValueError("That link does not belong to the selected investigation.")
 
         previous_status = existing["review_status"]
 

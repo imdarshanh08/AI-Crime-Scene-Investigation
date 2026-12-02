@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -20,6 +21,30 @@ from PIL import Image
 from storage import db_manager
 
 _JOB_CREATE_LOCK = threading.Lock()
+log = logging.getLogger(__name__)
+
+# A job left QUEUED/RUNNING by an earlier run of the application can never finish, and an active job
+# blocks a new one for the same case, source and operation. So, once per database per process, before
+# the first job is created or listed, such jobs are marked FAILED ("safe to re-run"). Jobs created by
+# this process are never touched: the cutoff is the time this module was loaded.
+_PROCESS_START = db_manager._now()
+_RECOVERED_DBS: set = set()
+_RECOVER_LOCK = threading.Lock()
+
+
+def _recover_once() -> None:
+    override = getattr(db_manager._THREAD_DB_OVERRIDE, "path", None)
+    key = str(Path(override or db_manager.MASTER_DB_PATH).resolve())
+    with _RECOVER_LOCK:
+        if key in _RECOVERED_DBS:
+            return
+        _RECOVERED_DBS.add(key)
+    try:
+        n = recover_interrupted_jobs(_PROCESS_START)
+        if n:
+            log.info("marked %d job(s) interrupted by an earlier application stop as FAILED", n)
+    except Exception as exc:  # recovery must never block new work
+        log.warning("could not recover interrupted jobs: %s", exc)
 
 
 class DuplicateJobError(ValueError):
@@ -186,6 +211,138 @@ def transition_lifecycle(source_id: str, new_state: str, reason: str = "") -> Di
     return get_lifecycle_state(source_id) or {}
 
 
+def escalate_hash_mismatch(
+    source_id: str,
+    expected_sha256: str,
+    actual_sha256: str,
+    stage: str,
+    exam_id: str = "",
+    case_id: str = "",
+    actor: str = "EvidenceGatekeeper",
+    incident_id: Optional[str] = None,
+    reason: str = "",
+) -> Dict[str, Any]:
+    """Quarantine evidence and record an idempotent chain-of-custody integrity incident.
+
+    Never overwrites the original expected hash and never deletes/modifies the file.
+    """
+    src = db_manager.get_source_by_id(source_id) if source_id else None
+    resolved_case = case_id or (src.get("investigation_id") if src else "") or ""
+    exp = (expected_sha256 or (src.get("sha256_hash") if src else "") or "").strip()
+    act = (actual_sha256 or "").strip()
+
+    # Idempotency: avoid duplicate custody incidents for the same (source_id, exam_id, actual_sha256)
+    if source_id:
+        try:
+            with db_manager.get_db_connection() as conn:
+                existing = conn.execute(
+                    "SELECT event_id, details FROM chain_of_custody_events "
+                    "WHERE source_id = ? AND action = 'INTEGRITY_MISMATCH' AND sha256_after = ? "
+                    "ORDER BY timestamp DESC LIMIT 5",
+                    (source_id, act),
+                ).fetchall()
+                for row in existing:
+                    det = str(row["details"] or "")
+                    if (exam_id and f"exam_id={exam_id}" in det) or (not exam_id and f"stage={stage}" in det):
+                        cur = get_lifecycle_state(source_id)
+                        return {
+                            "incident_id": row["event_id"],
+                            "source_id": source_id,
+                            "case_id": resolved_case,
+                            "expected_sha256": exp,
+                            "actual_sha256": act,
+                            "stage": stage,
+                            "exam_id": exam_id,
+                            "quarantined": bool(cur and cur.get("state") == "QUARANTINED"),
+                            "quarantine_error": "",
+                            "custody_logged": True,
+                            "custody_error": "",
+                            "blocked": True,
+                            "duplicate": True,
+                        }
+        except Exception:
+            pass
+
+    inc_id = incident_id or f"INC-{uuid.uuid4().hex[:10].upper()}"
+    msg = reason or f"SHA-256 integrity mismatch detected at {stage}"
+    quarantined = False
+    quarantine_error = ""
+
+    if src and source_id:
+        try:
+            cur = get_lifecycle_state(source_id)
+            if cur is None:
+                register_evidence_lifecycle(source_id, resolved_case or "INV-2026-HQ-0941", exp, "QUARANTINED", msg)
+            elif cur.get("state") != "QUARANTINED":
+                transition_lifecycle(source_id, "QUARANTINED", msg)
+        except Exception as exc:
+            quarantine_error = f"{type(exc).__name__}: {exc}"
+        try:
+            after_lc = get_lifecycle_state(source_id)
+            quarantined = bool(after_lc and after_lc.get("state") == "QUARANTINED")
+            if quarantined:
+                quarantine_error = ""
+            elif not quarantine_error:
+                quarantine_error = f"Lifecycle state remained {after_lc.get('state') if after_lc else 'MISSING'}"
+        except Exception as exc2:
+            if not quarantine_error:
+                quarantine_error = f"{type(exc2).__name__}: {exc2}"
+    else:
+        quarantine_error = "Unregistered source_id; lifecycle quarantine skipped"
+
+    detail_str = (
+        f"incident_id={inc_id}; stage={stage}; exam_id={exam_id}; "
+        f"quarantined={quarantined}; error={quarantine_error}; msg={msg}"
+    )
+    custody_logged = False
+    custody_error = ""
+    ev_id = inc_id
+    try:
+        ev_id = record_custody_event(
+            resolved_case,
+            source_id or "",
+            actor,
+            "INTEGRITY_MISMATCH",
+            sha256_before=exp,
+            sha256_after=act,
+            details=detail_str,
+        )
+        custody_logged = True
+    except Exception as exc:
+        custody_error = f"{type(exc).__name__}: {exc}"
+
+    if quarantine_error and src and source_id and custody_logged:
+        try:
+            record_custody_event(
+                resolved_case,
+                source_id,
+                actor,
+                "INTEGRITY_QUARANTINE_FAILURE",
+                sha256_before=exp,
+                sha256_after=act,
+                details=detail_str,
+            )
+        except Exception as exc:
+            if not custody_error:
+                custody_error = f"{type(exc).__name__}: {exc}"
+
+    return {
+        "incident_id": ev_id,
+        "source_id": source_id,
+        "case_id": resolved_case,
+        "expected_sha256": exp,
+        "actual_sha256": act,
+        "stage": stage,
+        "exam_id": exam_id,
+        "quarantined": quarantined,
+        "quarantine_error": quarantine_error,
+        "custody_logged": custody_logged,
+        "custody_error": custody_error,
+        "blocked": True,
+        "duplicate": False,
+    }
+
+
 def validate_evidence_file(
     file_path: str | Path,
     expected_modality: Optional[str] = None,
@@ -307,11 +464,26 @@ def authorize_operation(
         expected_sha256=src.get("sha256_hash") or None,
     )
     if not ok:
-        try:
-            transition_lifecycle(source_id, "QUARANTINED", reason)
-        except Exception:
-            register_evidence_lifecycle(source_id, ev_case, src.get("sha256_hash") or "", "QUARANTINED", reason)
-        dec = GatekeeperDecision(False, operation, source_id, ev_case, "QUARANTINED", reason, details)
+        actual_sha = str(details.get("sha256") or "")
+        exp_sha = str(src.get("sha256_hash") or "")
+        if exp_sha and actual_sha and actual_sha.lower() != exp_sha.lower():
+            inc = escalate_hash_mismatch(
+                source_id=source_id,
+                expected_sha256=exp_sha,
+                actual_sha256=actual_sha,
+                stage=f"GATEKEEPER:{operation}",
+                case_id=ev_case,
+                reason=reason,
+            )
+            state_out = "QUARANTINED" if inc.get("quarantined") else "INTEGRITY_BLOCKED"
+            details["integrity_incident"] = inc
+            dec = GatekeeperDecision(False, operation, source_id, ev_case, state_out, reason, details)
+        else:
+            try:
+                transition_lifecycle(source_id, "QUARANTINED", reason)
+            except Exception:
+                register_evidence_lifecycle(source_id, ev_case, exp_sha, "QUARANTINED", reason)
+            dec = GatekeeperDecision(False, operation, source_id, ev_case, "QUARANTINED", reason, details)
         _record_decision(dec)
         return dec
 
@@ -343,6 +515,7 @@ def create_job(
     payload: Optional[Dict[str, Any]] = None,
     allow_duplicate: bool = False,
 ) -> str:
+    _recover_once()
     job_id = f"JOB-{uuid.uuid4().hex[:10].upper()}"
     now = db_manager._now()
     with _JOB_CREATE_LOCK:
@@ -426,6 +599,7 @@ def recover_interrupted_jobs(before_iso: Optional[str] = None) -> int:
 
 
 def list_jobs(case_id: Optional[str] = None, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+    _recover_once()
     q = "SELECT * FROM processing_jobs WHERE 1=1"
     params: List[Any] = []
     if case_id:

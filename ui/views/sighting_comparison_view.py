@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from storage import db_manager
+from ui import case_scope
 from ui.state import (
     clean_text as _clean_text,
     fmt_pct as _fmt_pct,
@@ -14,14 +15,14 @@ from ui.state import (
 )
 
 
-def render_sighting_comparison():
+def render_sighting_comparison(case_id: str):
     st.subheader("Compare two sightings")
     st.write(
         "Compare two candidate CCTV sightings side-by-side to inspect visual characteristics, "
         "spatio-temporal transit time (Δt), and establish or reject forensic relationships in the master knowledge graph."
     )
 
-    cctv_obs = db_manager.get_all_observations_df(modality="CCTV")
+    cctv_obs = case_scope.observations(case_id, "CCTV")
     if cctv_obs.empty or len(cctv_obs) < 2:
         st.info("At least two CCTV object sightings are required to perform a side-by-side forensic comparison.")
     else:
@@ -31,7 +32,7 @@ def render_sighting_comparison():
             selected_class = st.selectbox(
                 "Filter candidate sightings by Object Class:",
                 avail_classes,
-                key="sb_sighting_class_filter"
+                key=f"sb_sighting_class_filter_{case_id}"
             )
 
         filtered_cctv = cctv_obs if selected_class == "All Classes" else cctv_obs[cctv_obs["Object"] == selected_class]
@@ -59,14 +60,14 @@ def render_sighting_comparison():
                     "🔍 Select Sighting A (Origin Observation):",
                     labels,
                     index=0,
-                    key="sb_choice_sighting_a"
+                    key=f"sb_choice_sighting_a_{case_id}"
                 )
             with col_pick_b:
                 choice_b = st.selectbox(
                     "🎯 Select Sighting B (Candidate Transit / Target Observation):",
                     labels,
                     index=1 if len(labels) > 1 else 0,
-                    key="sb_choice_sighting_b"
+                    key=f"sb_choice_sighting_b_{case_id}"
                 )
 
             rec_a = record_lookup[choice_a]
@@ -117,13 +118,13 @@ def render_sighting_comparison():
                 with sub_col_crop:
                     if crop_a is not None:
                         st.caption("Zoomed Subject Crop")
-                        st.image(crop_a, width="stretch")
+                        st.image(crop_a, width="stretch", caption="Sighting A: zoomed crop")
                     else:
                         st.caption("Crop not available")
                 with sub_col_full:
                     if full_a is not None:
                         st.caption("Full Frame Context")
-                        st.image(full_a, width="stretch")
+                        st.image(full_a, width="stretch", caption="Sighting A: full frame")
                     else:
                         st.info("Full frame not found on disk.")
 
@@ -143,13 +144,13 @@ def render_sighting_comparison():
                 with sub_col_crop_b:
                     if crop_b is not None:
                         st.caption("Zoomed Subject Crop")
-                        st.image(crop_b, width="stretch")
+                        st.image(crop_b, width="stretch", caption="Sighting B: zoomed crop")
                     else:
                         st.caption("Crop not available")
                 with sub_col_full_b:
                     if full_b is not None:
                         st.caption("Full Frame Context")
-                        st.image(full_b, width="stretch")
+                        st.image(full_b, width="stretch", caption="Sighting B: full frame")
                     else:
                         st.info("Full frame not found on disk.")
 
@@ -214,32 +215,36 @@ def render_sighting_comparison():
                         "SUSPICIOUS_PROXIMITY",
                         "DISTINCT_ENTITIES (Rule Out)"
                     ],
-                    key="sb_link_rel_type"
+                    key=f"sb_link_rel_type_{case_id}"
                 )
 
             with col_rel_stat:
                 rel_status = st.selectbox(
                     "Decision Status:",
                     ["Approved", "Flagged", "Pending", "Rejected"],
-                    key="sb_link_rel_status"
+                    key=f"sb_link_rel_status_{case_id}"
                 )
 
             link_notes = st.text_input(
                 "Investigator Notes / Rationale:",
                 value=f"Correlated {rec_a['Camera ID']} and {rec_b['Camera ID']} sightings with Δt = {delta_t:.1f}s",
-                key="txt_link_notes"
+                key=f"txt_link_notes_{case_id}"
             )
 
             if st.button("💾 Record Forensic Link in Knowledge Graph", type="primary", key="btn_save_sighting_link", disabled=same_sighting):
-                rel_id = db_manager.record_graph_relationship(
-                    source_observation=str(rec_a["Observation ID"]),
-                    target_observation=str(rec_b["Observation ID"]),
-                    relationship_type=rel_type,
-                    explanation=f"{seq_text}. {link_notes}",
-                    confidence=0.85 if rel_status == "Approved" else 0.5,
-                    status=rel_status,
-                    origin="Investigator Sighting Comparison",
-                    reviewer_notes=link_notes
-                )
-                st.toast(f"Forensic link {rel_id} recorded. It now appears in the Evidence Graph tab.")
-                st.rerun()
+                picked = {str(rec_a["Observation ID"]), str(rec_b["Observation ID"])}
+                if not picked <= case_scope.observation_ids(case_id):
+                    st.error("Both sightings must belong to the selected investigation. Nothing was recorded.")
+                else:
+                    rel_id = db_manager.record_graph_relationship(
+                        source_observation=str(rec_a["Observation ID"]),
+                        target_observation=str(rec_b["Observation ID"]),
+                        relationship_type=rel_type,
+                        explanation=f"{seq_text}. {link_notes}",
+                        confidence=0.85 if rel_status == "Approved" else 0.5,
+                        status=rel_status,
+                        origin="Investigator Sighting Comparison",
+                        reviewer_notes=link_notes
+                    )
+                    st.toast(f"Forensic link {rel_id} recorded. It now appears in the Evidence Graph tab.")
+                    st.rerun()

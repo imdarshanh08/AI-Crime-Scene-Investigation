@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import networkx as nx
 
+from core.provenance import classify_graph_node
 from services.correlation.cross_modal_correlation import OBJECT_ALIASES
 from services.evidence_graph import analysis as A
 from services.evidence_graph import schema as S
@@ -322,9 +323,11 @@ def _row(G, n: str, how: str) -> Dict[str, Any]:
     else:
         when, sort_key = "Not timestamped", (2, "", d.get("source_id", ""), 0.0)
     conf = d.get("confidence")
+    prov = classify_graph_node(d)
     return {
         "node": n, "_sort": sort_key, "When": when, "Camera / source": d.get("camera_id") or src.get("label", "-"),
         "Type": d["type"], "What": what, "Confidence": f"{conf:.0%}" if isinstance(conf, (int, float)) else "-",
+        "Epistemic class": prov["epistemic_class"],
         "Evidence status": _evidence_label(d.get("status", "Pending")), "Found by": how, "References": "; ".join(refs),
     }
 
@@ -418,8 +421,10 @@ def answer_question(question: str, eg: EvidenceGraph, max_rows: int = 200) -> Qu
     for u, v, e in G.edges(data=True):
         if e["relation"] in ("SUPPORTS", "HEARD_DURING", "CROSSED_CAMERA", "POSSIBLY_SAME_OBJECT", "TEMPORALLY_OVERLAPS") \
                 and (u in scope and v in scope):
+            conf_e = e.get("confidence")
             supporting.append({"Relation": e["relation"], "From": G.nodes[u].get("label", u),
-                               "To": G.nodes[v].get("label", v), "Confidence": f"{e['confidence']:.0%}",
+                               "To": G.nodes[v].get("label", v),
+                               "Confidence": f"{conf_e:.0%}" if isinstance(conf_e, (int, float)) else "N/A",
                                "Origin": e["origin"], "Status": e["status"], "Reasoning": e["reasoning"]})
 
     if plan.colours and not matched:

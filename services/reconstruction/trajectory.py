@@ -47,6 +47,15 @@ def _sha256(path: str) -> str:
 
 def extract_trajectories(source_id: str, conf_threshold: float = 0.35,
                          progress: Optional[Callable[[float, str], None]] = None) -> Dict[str, Any]:
+    """Dense tracker run over a registered recording, as a shared-GPU batch job."""
+    from services import gpu_coordinator
+
+    with gpu_coordinator.gpu_job("Dense trajectories"):
+        return _extract_trajectories(source_id, conf_threshold, progress)
+
+
+def _extract_trajectories(source_id: str, conf_threshold: float = 0.35,
+                          progress: Optional[Callable[[float, str], None]] = None) -> Dict[str, Any]:
     import torch
 
     from services.detection import yolo_detector as Y
