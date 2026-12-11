@@ -3091,9 +3091,11 @@ def update_protect_alert_status(
     now = _now()
     status_upper = status.upper()
     with get_db_connection() as conn:
-        conn.execute("""
+        updated = conn.execute("""
             UPDATE protect_alerts SET status = ?, reviewer_notes = ?, updated_at = ? WHERE alert_id = ?
         """, (status_upper, notes, now, alert_id))
+        if updated.rowcount == 0:
+            return None
 
         rev_id = f"REV-{alert_id[:8]}-{uuid.uuid4().hex[:8].upper()}"
         conn.execute("""
@@ -3318,15 +3320,20 @@ def record_protect_acknowledgement(
     u_id = operator_id or user_id or "SEC-OPERATOR"
     u_name = user_name or u_id or "Security Operator"
 
+    new_status = "RESOLVED" if action_upper == "RESOLVED" else ("FALSE_POSITIVE" if action_upper == "FALSE_POSITIVE" else "ACKNOWLEDGED")
+
     with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")   # the repeat check below and the writes are one atomic step
         alert = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
         if not alert:
             return {}
+        if (alert["status"], alert["acknowledgement_status"], alert["acknowledged_by"],
+                alert["reviewer_notes"]) == (new_status, action_upper, u_id, notes):
+            return dict(alert)            # the same response submitted twice is recorded once
 
         delivered_at_str = alert["created_at"]
         resp_sec = 0.0
         try:
-            from datetime import datetime
             t_deliv = datetime.strptime(delivered_at_str[:19], "%Y-%m-%d %H:%M:%S")
             t_ack = datetime.strptime(now[:19], "%Y-%m-%d %H:%M:%S")
             resp_sec = max(0.0, (t_ack - t_deliv).total_seconds())
@@ -3348,7 +3355,6 @@ def record_protect_acknowledgement(
               alert["created_at"], now, now, resp_sec, action_upper, notes, now))
 
         # 2. Update protect_alerts status
-        new_status = "RESOLVED" if action_upper == "RESOLVED" else ("FALSE_POSITIVE" if action_upper == "FALSE_POSITIVE" else "ACKNOWLEDGED")
         conn.execute("""
             UPDATE protect_alerts
             SET status = ?,
@@ -3373,7 +3379,7 @@ def record_protect_acknowledgement(
             INSERT INTO protect_review_history (
                 review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (f"REV-{alert_id[:8]}-{datetime.now().strftime('%H%M%S%f')[:6]}",
+        """, (f"REV-{alert_id[:8]}-{uuid.uuid4().hex[:8].upper()}",
               alert_id, u_name, user_role, action_upper, notes, now))
 
         log_investigator_action(
@@ -3400,9 +3406,16 @@ def approve_emergency_escalation(
     dispatch_ref = f"SIM-DISP-{alert_id[:8]}" if is_simulation else f"EMERG-SEC-{alert_id[:8]}-{datetime.now().strftime('%H%M%S')}"
 
     with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         alert = conn.execute("SELECT * FROM protect_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
         if not alert:
             return {}
+        if alert["emergency_approval_status"] == "APPROVED":   # a stale tab or double click: first decision stands
+            first = conn.execute(
+                "SELECT dispatch_reference FROM protect_review_history "
+                "WHERE alert_id = ? AND action = 'EMERGENCY_DISPATCH_APPROVED'", (alert_id,)).fetchone()
+            return {**dict(alert), "dispatch_reference": first["dispatch_reference"] if first else "",
+                    "protocol": protocol_reference}
 
         conn.execute("""
             UPDATE protect_alerts
@@ -3428,7 +3441,7 @@ def approve_emergency_escalation(
             INSERT INTO protect_review_history (
                 review_id, alert_id, reviewer_name, reviewer_role, action, reason, dispatch_reference, timestamp
             ) VALUES (?, ?, ?, ?, 'EMERGENCY_DISPATCH_APPROVED', ?, ?, ?)
-        """, (f"REV-EMERG-{alert_id[:8]}", alert_id, officer, reviewer_role, reason, dispatch_ref, now))
+        """, (f"REV-EMERG-{alert_id}", alert_id, officer, reviewer_role, reason, dispatch_ref, now))
 
         log_investigator_action(
             "PROTECT Emergency Escalation Approved", "ProtectAlert", alert_id,
@@ -3443,87 +3456,129 @@ def approve_emergency_escalation(
         return res
 
 
-def check_and_process_escalation_deadlines() -> int:
-    """Scan and process expired escalation timers. Safe to invoke on every turn and across restarts. Returns count of elevated alerts."""
-    from datetime import datetime
-    now_dt = datetime.now()
-    now_str = _now()
-    escalated_count = 0
+class EscalationProcessingError(RuntimeError):
+    """Some overdue alerts could not be escalated. Each failed one was rolled back; `escalated` were committed."""
 
+    def __init__(self, escalated: int, failures: List[tuple]):
+        self.escalated = escalated
+        self.failures = failures
+        super().__init__("; ".join(f"alert {aid}: {type(exc).__name__}: {exc}" for aid, exc in failures))
+
+
+# A person has already responded, so a timer must not overwrite their decision. Reading an alert or marking it
+# UNDER_REVIEW is not a response: only acknowledging stops the clock for those.
+_RESPONDED_ALERT_STATUSES = ("ACKNOWLEDGED", "RESOLVED", "FALSE_POSITIVE", "ESCALATED")
+
+
+def _process_overdue_escalation(escalation_id: str) -> int:
+    """Process one overdue timer in its own transaction. Returns 1 if the alert was escalated, otherwise 0."""
     with get_db_connection() as conn:
-        pending = conn.execute("""
-            SELECT e.*, a.title, a.priority, a.camera_id as cam_id, a.acknowledgement_status
+        # Take the write lock before reading: another session or a reviewer cannot change the row in between.
+        conn.execute("BEGIN IMMEDIATE")
+        esc = conn.execute("""
+            SELECT e.alert_id, e.supervisor_name, a.title, a.priority, a.camera_id AS cam_id,
+                   a.status AS alert_status, a.acknowledged_at, a.emergency_approval_status
             FROM protect_escalations e
             JOIN protect_alerts a ON e.alert_id = a.alert_id
-            WHERE e.status = 'PENDING' AND e.deadline_timestamp != ''
+            WHERE e.escalation_id = ? AND e.status = 'PENDING'
+        """, (escalation_id,)).fetchone()
+        if esc is None:       # already processed, cancelled or removed
+            return 0
+
+        now_str = _now()
+        if (esc["alert_status"] in _RESPONDED_ALERT_STATUSES or esc["acknowledged_at"]
+                or esc["emergency_approval_status"] == "APPROVED"):
+            conn.execute("""
+                UPDATE protect_escalations
+                SET status = 'CANCELLED_ALREADY_HANDLED', action_notes = ?
+                WHERE escalation_id = ?
+            """, (f"Deadline passed after a response was recorded (alert status {esc['alert_status']}); "
+                  "alert left unchanged", escalation_id))
+            return 0
+
+        aid = esc["alert_id"]
+        cid = esc["cam_id"]
+        title = esc["title"]
+
+        # Mark escalated in protect_escalations
+        conn.execute("""
+            UPDATE protect_escalations
+            SET status = 'ESCALATED',
+                escalated_at = ?,
+                action_notes = 'Response deadline exceeded: Escalated to Designated Supervisor'
+            WHERE escalation_id = ?
+        """, (now_str, escalation_id))
+
+        # Update alert escalation level
+        conn.execute("""
+            UPDATE protect_alerts
+            SET escalation_level = 'LEVEL_2_SUPERVISOR',
+                escalated_at = ?,
+                escalated_by = 'SYSTEM_TIMEOUT_ENGINE',
+                status = 'ESCALATED',
+                updated_at = ?
+            WHERE alert_id = ?
+        """, (now_str, now_str, aid))
+
+        # Insert supervisor notification
+        is_sim = "SIM" in cid.upper() or "[SIMULATION]" in title.upper()
+        conn.execute("""
+            INSERT OR IGNORE INTO protect_notifications (
+                notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            f"NOTIF-ESC-{aid}", aid,
+            "SIMULATION_SANDBOX" if is_sim else "SUPERVISOR_CONSOLE",
+            f"{esc['supervisor_name']} (Emergency Escalation Desk)",
+            json.dumps({
+                "title": f"🚨 ESCALATED UNACKNOWLEDGED ALERT: {title}",
+                "priority": esc["priority"],
+                "camera_id": cid,
+                "escalation_reason": "Operator response deadline exceeded without acknowledgement",
+            }),
+            "SIMULATED" if is_sim else "LOGGED_LOCAL",   # C2: local only, never DELIVERED
+            now_str,
+        ))
+
+        # Review history log. One row per timer: the ID is built from the whole escalation ID.
+        conn.execute("""
+            INSERT INTO protect_review_history (
+                review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
+            ) VALUES (?, ?, 'SYSTEM_TIMEOUT_ENGINE', 'Automated Escalation Daemon', 'ESCALATED_TO_SUPERVISOR_TIMEOUT',
+                      'Response deadline exceeded without operator acknowledgement', ?)
+        """, (f"REV-TIMEOUT-{escalation_id}", aid, now_str))
+        return 1
+
+
+def check_and_process_escalation_deadlines() -> int:
+    """Scan and process expired escalation timers. Safe to invoke on every turn and across restarts.
+
+    Returns the number of alerts escalated. Each alert is processed atomically; if any fail, the rest are still
+    processed and EscalationProcessingError is raised afterwards."""
+    now_dt = datetime.now()
+    with get_db_connection() as conn:
+        pending = conn.execute("""
+            SELECT escalation_id, alert_id, deadline_timestamp FROM protect_escalations
+            WHERE status = 'PENDING' AND deadline_timestamp != ''
         """).fetchall()
 
-        for esc in pending:
-            deadline_str = esc["deadline_timestamp"]
-            try:
-                deadline_dt = datetime.strptime(deadline_str[:19], "%Y-%m-%d %H:%M:%S")
-            except Exception:
-                continue
+    escalated_count = 0
+    failures: List[tuple] = []
+    for row in pending:
+        try:
+            deadline_dt = datetime.strptime(row["deadline_timestamp"][:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        if now_dt < deadline_dt:
+            continue
+        try:
+            escalated_count += _process_overdue_escalation(row["escalation_id"])
+        except sqlite3.Error as exc:
+            failures.append((row["alert_id"], exc))
 
-            if now_dt >= deadline_dt:
-                aid = esc["alert_id"]
-                cid = esc["cam_id"]
-                title = esc["title"]
-                prio = esc["priority"]
-                sup_name = esc["supervisor_name"]
-
-                # Mark escalated in protect_escalations
-                conn.execute("""
-                    UPDATE protect_escalations
-                    SET status = 'ESCALATED',
-                        escalated_at = ?,
-                        action_notes = 'Response deadline exceeded: Escalated to Designated Supervisor'
-                    WHERE escalation_id = ?
-                """, (now_str, esc["escalation_id"]))
-
-                # Update alert escalation level
-                conn.execute("""
-                    UPDATE protect_alerts
-                    SET escalation_level = 'LEVEL_2_SUPERVISOR',
-                        escalated_at = ?,
-                        escalated_by = 'SYSTEM_TIMEOUT_ENGINE',
-                        status = 'ESCALATED',
-                        updated_at = ?
-                    WHERE alert_id = ?
-                """, (now_str, now_str, aid))
-
-                # Insert supervisor notification
-                notif_id = f"NOTIF-ESC-{aid}"
-                is_sim = "SIM" in cid.upper() or "[SIMULATION]" in title.upper()
-                conn.execute("""
-                    INSERT OR IGNORE INTO protect_notifications (
-                        notification_id, alert_id, channel, recipient, payload_json, delivery_status, sent_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    notif_id, aid,
-                    "SIMULATION_SANDBOX" if is_sim else "SUPERVISOR_CONSOLE",
-                    f"{sup_name} (Emergency Escalation Desk)",
-                    json.dumps({
-                        "title": f"🚨 ESCALATED UNACKNOWLEDGED ALERT: {title}",
-                        "priority": prio,
-                        "camera_id": cid,
-                        "escalation_reason": "Operator response deadline exceeded without acknowledgement",
-                    }),
-                    "SIMULATED" if is_sim else "LOGGED_LOCAL",   # C2: local only, never DELIVERED
-                    now_str,
-                ))
-
-                # Review history log
-                conn.execute("""
-                    INSERT INTO protect_review_history (
-                        review_id, alert_id, reviewer_name, reviewer_role, action, reason, timestamp
-                    ) VALUES (?, ?, 'SYSTEM_TIMEOUT_ENGINE', 'Automated Escalation Daemon', 'ESCALATED_TO_SUPERVISOR_TIMEOUT',
-                              'Response deadline exceeded without operator acknowledgement', ?)
-                """, (f"REV-TIMEOUT-{aid[:8]}", aid, now_str))
-
-                escalated_count += 1
-
-        return escalated_count
+    if failures:
+        raise EscalationProcessingError(escalated_count, failures) from failures[0][1]
+    return escalated_count
 
 
 def get_or_create_active_incident(

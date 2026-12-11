@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -16,6 +18,7 @@ import streamlit as st
 
 from services.protect.protect_engine import import_protect_alert_to_investigate, validate_and_open_image
 from storage.db_manager import (
+    EscalationProcessingError,
     approve_emergency_escalation,
     check_and_process_escalation_deadlines,
     get_protect_acknowledgements,
@@ -29,6 +32,8 @@ from storage.db_manager import (
 )
 from ui.views.protect import common as C
 
+logger = logging.getLogger(__name__)
+
 STATUSES = ["ALL", "NEW", "READ", "ACKNOWLEDGED", "UNDER_REVIEW", "ESCALATED", "FALSE_POSITIVE", "RESOLVED"]
 
 
@@ -38,7 +43,13 @@ def render_alerts(render_notifications_log: Callable[[], None]) -> None:
     r1, r2 = st.columns([2, 3])
     r1.text_input("Reviewer name (self-declared)", key="protect_reviewer_name", placeholder="Your name…",
                   help="Recorded with each action. It is not an authenticated identity.")
-    overdue = check_and_process_escalation_deadlines()
+    try:
+        overdue = check_and_process_escalation_deadlines()
+    except (EscalationProcessingError, sqlite3.Error) as exc:
+        # Shown and logged, not hidden. The reviewer can still see and answer the alerts below.
+        logger.exception("PROTECT response-deadline processing failed")
+        r2.error(f"Some response deadlines could not be processed and will be retried: {exc}")
+        overdue = getattr(exc, "escalated", 0)
     if overdue > 0:
         r2.warning(f"{overdue} unacknowledged alert(s) passed their response deadline and were marked for supervisor "
                    "review. This is a local record; nothing was sent.")
