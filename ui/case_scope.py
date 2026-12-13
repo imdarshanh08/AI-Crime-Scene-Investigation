@@ -93,14 +93,24 @@ def _source_index():
         by_id[str(s["source_id"])] = str(s.get("investigation_id") or "")
         if s.get("file_path"):
             by_path.setdefault(str(s["file_path"]), set()).add(str(s.get("investigation_id") or ""))
-    return by_id, by_path
+    # A file shared by several cases only through recorded cross-case links (same verified SHA-256) is owned by
+    # each of them; any other shared path stays ambiguous and owned by none.
+    return by_id, by_path, db_manager.link_shared_paths()
 
 
-def _examination_owner(context_ref, file_path, by_id, by_path) -> str:
+def _examination_owners(context_ref, file_path, by_id, by_path, shared) -> Set[str]:
     """The examinations table has no case column: ownership comes from the registered source."""
     if str(context_ref or "") in by_id:
-        return by_id[str(context_ref)]
-    owners = by_path.get(str(file_path or ""), set())
+        return {by_id[str(context_ref)]}
+    path = str(file_path or "")
+    if path in shared:
+        return set(shared[path])
+    owners = by_path.get(path, set())
+    return set(owners) if len(owners) == 1 else set()
+
+
+def _examination_owner(context_ref, file_path, by_id, by_path, shared=None) -> str:
+    owners = _examination_owners(context_ref, file_path, by_id, by_path, shared or {})
     return next(iter(owners)) if len(owners) == 1 else ""
 
 
@@ -110,14 +120,14 @@ def examination_in_case(exam_id: str, case_id: str) -> bool:
     exam = forensic_store.get_examination(exam_id)
     if not exam:
         return False
-    return _examination_owner(exam.get("context_ref"), exam.get("file_path"), *_source_index()) == case_id
+    return case_id in _examination_owners(exam.get("context_ref"), exam.get("file_path"), *_source_index())
 
 
 def filter_examinations(frame: pd.DataFrame, case_id: str) -> pd.DataFrame:
     if frame is None or frame.empty or not case_id:
         return pd.DataFrame(columns=getattr(frame, "columns", None))
     index = _source_index()
-    mask = [_examination_owner(r.context_ref, r.file_path, *index) == case_id for r in frame.itertuples()]
+    mask = [case_id in _examination_owners(r.context_ref, r.file_path, *index) for r in frame.itertuples()]
     return frame[pd.Series(mask, index=frame.index)]
 
 

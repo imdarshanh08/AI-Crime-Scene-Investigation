@@ -178,6 +178,7 @@ def _case_examinations(case_id: str, sources: List[Dict[str, Any]]) -> List[Dict
         if s.get("file_path"):
             own_by_path[str(s["file_path"])].append(sid)
 
+    shared_paths = db_manager.link_shared_paths()   # files shared only through recorded cross-case links
     frame = forensic_store.list_examinations(limit=1_000_000)    # newest first
     latest: Dict[str, Dict[str, Any]] = {}
     for row in ([] if frame is None or frame.empty else frame.to_dict("records")):
@@ -188,7 +189,7 @@ def _case_examinations(case_id: str, sources: List[Dict[str, Any]]) -> List[Dict
                 continue
             targets, basis = ([ref] if ref in own else []), "source reference"
         else:
-            if owners_by_path.get(path, set()) != {case_id}:
+            if owners_by_path.get(path, set()) != {case_id} and case_id not in shared_paths.get(path, set()):
                 continue
             targets, basis = own_by_path.get(path, []), "file path"
         for sid in targets:

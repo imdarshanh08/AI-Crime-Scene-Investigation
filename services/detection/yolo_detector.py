@@ -20,7 +20,7 @@ import torch
 from core.config import ROOT  # noqa: E402
 os.environ.setdefault("YOLO_CONFIG_DIR", str(ROOT / ".ultralytics"))
 from ultralytics import YOLO
-OUTPUT_DIR = ROOT / "outputs"
+from core.config import OUTPUT_DIR  # honours TRACE_AI_OUTPUT_DIR (was ROOT / "outputs", which leaked isolated runs)
 EVIDENCE_FRAMES_DIR = OUTPUT_DIR / "evidence_frames"
 ANNOTATED_VIDEOS_DIR = OUTPUT_DIR / "annotated_videos"
 PHOTO_EVIDENCE_DIR = OUTPUT_DIR / "photo_evidence"
@@ -43,11 +43,54 @@ def get_optimal_device() -> Tuple[Any, str]:
 _yolo_instance = None
 
 
+# Detector selection (2026-12-02, real-world benchmarks; TRACE_AI_REALWORLD_TEST_LEDGER.md RW-01 and RW-04):
+# on VisDrone2019-DET-val YOLO11s at 1280 px reached mAP50 0.305 vs 0.115 for YOLOv8n at 640 (small-object recall
+# 0.180 vs 0.028), and on MOT16 MOTA 0.468 vs 0.362 with ByteTrack. YOLO11s is used when its weights are installed in
+# models/; YOLOv8n stays the fallback. TRACE_AI_DETECTOR_WEIGHTS / TRACE_AI_DETECTOR_IMGSZ override both.
+DETECTOR_CANDIDATES = ("yolo11s.pt", "yolov8n.pt")
+HIGH_RES_MODELS = ("yolo11s",)          # benchmarked at 1280 px on the 4 GB GPU (303 MB peak VRAM)
+
+
 def _weights_path() -> str:
-    for p in (ROOT / "yolov8n.pt", ROOT / "models" / "yolov8n.pt"):
-        if p.is_file():
-            return str(p)
+    override = os.environ.get("TRACE_AI_DETECTOR_WEIGHTS", "").strip()
+    if override:
+        for p in (Path(override), ROOT / "models" / override, ROOT / override):
+            if p.is_file():
+                return str(p)
+    for name in DETECTOR_CANDIDATES:
+        for p in (ROOT / "models" / name, ROOT / name):
+            if p.is_file():
+                return str(p)
     return "yolov8n.pt"  # Ultralytics downloads it on first use
+
+
+def detector_name() -> str:
+    """Name of the detector weights in use, for provenance and the interface (e.g. 'yolo11s')."""
+    return Path(_weights_path()).stem
+
+
+def detector_label() -> str:
+    """Human-readable detector name for the interface and reports."""
+    return {"yolo11s": "YOLO11s", "yolov8n": "YOLOv8n"}.get(detector_name(), detector_name())
+
+
+def configure_inference(model, device) -> None:
+    """Apply the benchmarked inference size to a model. Ultralytics merges model.overrides into every predict/track
+    call, so callers that never passed imgsz get it without changing their call (objects without overrides are left
+    alone)."""
+    overrides = getattr(model, "overrides", None)
+    if isinstance(overrides, dict):
+        overrides["imgsz"] = inference_imgsz(device)
+
+
+def inference_imgsz(device=None) -> int:
+    """Inference size: 1280 px for the benchmarked high-resolution model on a GPU, otherwise 640 px (CPU fallback
+    keeps the old speed)."""
+    override = os.environ.get("TRACE_AI_DETECTOR_IMGSZ", "").strip()
+    if override.isdigit():
+        return int(override)
+    on_gpu = device is not None and str(device) not in ("cpu", "") and not str(device).startswith("cpu")
+    return 1280 if on_gpu and detector_name() in HIGH_RES_MODELS else 640
 
 
 def load_model(fresh: bool = False) -> YOLO:
@@ -170,7 +213,7 @@ def _run_cctv_detection_tracking(
                     persist=True,
                     tracker=f"{tracker}.yaml",
                     device=device,
-                    imgsz=640,
+                    imgsz=inference_imgsz(device),
                     conf=conf_threshold,
                     verbose=False
                 )
@@ -299,7 +342,7 @@ def run_photo_detection(
         results = model.predict(
             source=image,
             device=device,
-            imgsz=640,
+            imgsz=inference_imgsz(device),
             conf=conf_threshold,
             verbose=False
         )

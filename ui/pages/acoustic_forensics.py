@@ -7,7 +7,7 @@ impulse/transient classification, and Human-in-the-Loop review.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -75,18 +75,23 @@ def render() -> None:
     if run_btn:
         with st.spinner("Extracting 16kHz audio stream, computing Mel-Spectrogram, and identifying transients..."):
             try:
-                res = run_acoustic_forensic_audit(file_path, source_id, investigation_id=case_id)
+                res = run_acoustic_forensic_audit(file_path, source_id, investigation_id=case_id,
+                                                  check_gatekeeper=True)
                 if not res.get("has_audio"):
                     st.warning("⚠️ Selected evidence file contains no decodeable audio stream (silent CCTV feed).")
                 else:
                     st.success(f"Acoustic analysis complete! Detected {res['events_detected']} sound events.")
                     st.rerun()
+            except PermissionError as e:
+                st.error(f"The Gatekeeper refused the acoustic analysis: {e}")
             except Exception as e:
                 st.error(f"Error executing acoustic analysis: {e}")
 
     _render_sound_events(case_id, source_rec)
     st.divider()
     _render_integrity_examination(case_id, source_rec, sources)
+    st.divider()
+    _render_segment_comparison(case_id, source_rec, sources)
 
 
 def _render_sound_events(case_id: str, source_rec: Dict[str, Any]) -> None:
@@ -376,6 +381,322 @@ def _render_integrity_examination(case_id: str, source_rec: Dict[str, Any], sour
             st.rerun()
         except Exception as exc:
             st.error(f"Note not saved: {exc}")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Alerted segment inspection and comparison (services/audio/segment_comparison.py)
+# ---------------------------------------------------------------------------------------------------------
+_SC_AUDIO_MODALITIES = ("Audio", "CCTV")
+_SC_MANUAL = "__manual__"
+_SC_NORM = {"Not normalised (full scale, -1 to +1)": None, "Peak-normalised for display only": "peak"}
+_SC_AXIS = ("Recording time (s)", "Seconds from window start")
+_SC_INTRO = (
+    "Look closely at a segment this page has flagged (a rule-based acoustic event, or a finding, suspicious interval "
+    "or repeated segment of the newest integrity examination), or compare two segments on the same time scale. "
+    "Samples are read from the original file at its own sample rate, one channel at a time; nothing is written and "
+    "nothing is resampled unless you ask. Every number is measured on the raw samples. Differences are measurements "
+    "for an examiner: they are not proof of editing and they never show who is speaking or whether two segments "
+    "come from the same source."
+)
+
+
+def _sc_candidates(case_id: str, src: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from services.audio import segment_comparison as SC
+    from services.forensics import audio_examination as AX
+
+    events = get_acoustic_events(source_id=src["source_id"], investigation_id=case_id)
+    reports = AX.list_reports(src["source_id"], case_id)
+    return SC.collect_flagged_segments(src, case_id, events, reports)
+
+
+def _sc_label(seg: Dict[str, Any]) -> str:
+    when = (f"at {_fmt_t(seg['t_start'])}" if seg["is_boundary"]
+            else f"{_fmt_t(seg['t_start'])} - {_fmt_t(seg['t_end'])}")
+    strength = f" [{seg['strength']}]" if seg.get("strength") else ""
+    return f"{when} · {seg['label']}{strength} · {seg['origin_title']}"
+
+
+def _sc_pick(case_id: str, src: Dict[str, Any], cands: List[Dict[str, Any]], key: str, label: str,
+             default_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Selectbox over the flagged segments of one recording plus a manual time range."""
+    from services.audio import segment_comparison as SC
+
+    by_id = {c["segment_id"]: c for c in cands}
+    ids = list(by_id) + [_SC_MANUAL]
+    pick = st.selectbox(label, ids, index=ids.index(default_id) if default_id in ids else 0, key=key,
+                        format_func=lambda i: "Manual time range" if i == _SC_MANUAL else _sc_label(by_id[i]))
+    if pick != _SC_MANUAL:
+        return by_id[pick]
+    c1, c2 = st.columns(2)
+    with c1:
+        t0 = float(st.number_input("From (s)", min_value=0.0, value=0.0, step=0.1, key=f"{key}_from"))
+    with c2:
+        t1 = float(st.number_input("To (s)", min_value=0.0, value=2.0, step=0.1, key=f"{key}_to"))
+    if t1 <= t0:
+        st.warning("The end of the manual range must be after its start.")
+        return None
+    return SC.manual_segment(src, case_id, t0, t1)
+
+
+def _sc_load(case_id: str, mode: str, picks: List[Any], context_s: float, resample: bool) -> Dict[str, Any]:
+    """Gatekeeper per source, read-only decode of each window, SHA-256 before and after, measurement record."""
+    from services.audio import segment_comparison as SC
+    from services.gatekeeper import gatekeeper as GK
+
+    decisions: Dict[str, Any] = {}
+    items: List[Dict[str, Any]] = []
+    for role, src, seg in picks:
+        sid = src["source_id"]
+        if sid not in decisions:
+            dec = GK.authorize_operation(sid, SC.OPERATION, case_id=case_id)
+            if not dec.allowed:
+                return {"error": f"The Gatekeeper refused {src.get('source_name', sid)} ({dec.state}): {dec.reason}"}
+            decisions[sid] = dec
+        dec = decisions[sid]
+        try:
+            t0, t1 = SC.window_for(seg, context_s)
+            rate = items[0]["audio"]["sample_rate"] if (resample and role == "B" and items) else None
+            audio = SC.load_segment(src.get("file_path", ""), t0, t1, target_rate=rate)
+        except Exception as exc:
+            return {"error": f"Segment {role} could not be loaded: {exc}"}
+        items.append({"role": role, "segment": seg, "audio": audio,
+                      "sha256_before": str(dec.details.get("sha256") or ""),
+                      "gatekeeper": {"state": dec.state, "reason": dec.reason}})
+    incidents = []
+    for it in items:
+        it["sha256_after"] = SC.file_sha256(it["audio"]["path"])
+        if it["sha256_before"] and it["sha256_after"] != it["sha256_before"]:
+            incidents.append(GK.escalate_hash_mismatch(
+                source_id=it["segment"]["source_id"], expected_sha256=it["sha256_before"],
+                actual_sha256=it["sha256_after"], stage=f"POST:{SC.OPERATION}", case_id=case_id,
+                reason="SHA-256 changed while segments were read"))
+    comparison = SC.compare_pair(items[0]["audio"], items[1]["audio"]) if len(items) == 2 else None
+    record = SC.build_record(mode, case_id, items, comparison,
+                             display={"context_s": context_s, "resample_requested": bool(resample)})
+    return {"mode": mode, "items": items, "comparison": comparison, "record": record, "context_s": context_s,
+            "incidents": incidents}
+
+
+def _sc_waveform_chart(items: List[Dict[str, Any]], relative: bool, norm_mode: Optional[str]):
+    """One panel per segment and channel: min/max envelope of the real samples, same seconds-per-pixel in every
+    panel, the flagged span shaded, flagged boundaries as red rules, clipping guides at +/-0.999."""
+    import altair as alt
+    from services.audio import segment_comparison as SC
+
+    span = max(it["audio"]["end_s"] - it["audio"]["start_s"] for it in items)
+    panels, notes = [], []
+    for it in items:
+        au, seg = it["audio"], it["segment"]
+        offset = au["start_s"] if relative else 0.0
+        x0 = au["start_s"] - offset
+        shown, _factor, note = SC.normalise_for_display(au["samples"], norm_mode)
+        for env in SC.envelope(shown, au["sample_rate"], start_s=x0):
+            df = pd.DataFrame({"t": env["t_start"], "min": env["min"], "max": env["max"]})
+            x_enc = alt.X("t:Q", title=_SC_AXIS[1] if relative else _SC_AXIS[0],
+                          scale=alt.Scale(domain=[x0, x0 + span], nice=False, zero=False))
+            y_title = "Amplitude (display-normalised)" if norm_mode else "Amplitude (full scale)"
+            y_enc = alt.Y("min:Q", title=y_title, scale=alt.Scale(domain=[-1.0, 1.0]))
+            if env["raw"]:
+                wave = alt.Chart(df).mark_line(color="#38bdf8", strokeWidth=1).encode(
+                    x=x_enc, y=alt.Y("max:Q", title=y_title, scale=alt.Scale(domain=[-1.0, 1.0])))
+            else:
+                wave = alt.Chart(df).mark_area(color="#38bdf8", opacity=0.85, interpolate="step-after").encode(
+                    x=x_enc, y=y_enc, y2="max:Q")
+            layers = [wave]
+            f0, f1 = seg["t_start"] - offset, seg["t_end"] - offset
+            if not seg["is_boundary"]:
+                layers.insert(0, alt.Chart(pd.DataFrame({"a": [f0], "b": [f1]})).mark_rect(
+                    color="#f59e0b", opacity=0.18).encode(x="a:Q", x2="b:Q"))
+            marks = sorted({round(f0, 6), round(f1, 6)})
+            layers.append(alt.Chart(pd.DataFrame({"t": marks, "what": ["flagged" for _ in marks]})).mark_rule(
+                color="#ef4444", strokeDash=[4, 3]).encode(x="t:Q", tooltip=["what:N", "t:Q"]))
+            if not norm_mode:
+                layers.append(alt.Chart(pd.DataFrame({"y": [-SC.CLIP_LEVEL, SC.CLIP_LEVEL]})).mark_rule(
+                    color="#64748b", strokeDash=[2, 2]).encode(y="y:Q"))
+            title = f"{it['role']} · {seg['source_name']} · channel {env['channel']} of {au['channels']}"
+            panels.append(alt.layer(*layers).properties(height=140, title=title).configure_view(strokeWidth=0))
+            notes.append(f"{it['role']} channel {env['channel']}: "
+                         + ("every sample drawn" if env["raw"] else
+                            f"each column is the true minimum and maximum of {env['bucket_samples']} consecutive "
+                            f"samples at {au['sample_rate']} Hz") + (f". {note}" if norm_mode else "."))
+    return panels, notes
+
+
+def _sc_spectrogram_chart(items: List[Dict[str, Any]], relative: bool, channel: int):
+    import altair as alt
+    from services.audio import segment_comparison as SC
+
+    span = max(it["audio"]["end_s"] - it["audio"]["start_s"] for it in items)
+    cells_by_item = []
+    for it in items:
+        au = it["audio"]
+        ch = min(channel, au["channels"]) - 1
+        offset = au["start_s"] if relative else 0.0
+        spec = SC.spectrogram(au["samples"][ch], au["sample_rate"], start_s=au["start_s"] - offset)
+        cells_by_item.append((it, ch, pd.DataFrame(SC.spectrogram_cells(spec)), spec))
+    lo = max(SC.DB_FLOOR, min(float(c["db"].min()) for _, _, c, _ in cells_by_item))
+    panels = []
+    for it, ch, cells, spec in cells_by_item:
+        x0 = it["audio"]["start_s"] - (it["audio"]["start_s"] if relative else 0.0)
+        panels.append(alt.Chart(cells).mark_rect().encode(
+            x=alt.X("t0:Q", title=_SC_AXIS[1] if relative else _SC_AXIS[0],
+                    scale=alt.Scale(domain=[x0, x0 + span], nice=False, zero=False)),
+            x2="t1:Q", y=alt.Y("f0:Q", title="Frequency (Hz)"), y2="f1:Q",
+            color=alt.Color("db:Q", title="dB re full scale", scale=alt.Scale(scheme="inferno", domain=[lo, 0.0])),
+            tooltip=[alt.Tooltip("t0:Q", format=".3f"), alt.Tooltip("f0:Q", format=".0f"),
+                     alt.Tooltip("db:Q", format=".1f")],
+        ).properties(height=170,
+                     title=f"{it['role']} · {it['segment']['source_name']} · channel {ch + 1} · "
+                           f"{it['audio']['sample_rate']} Hz, FFT {spec['n_fft']}, hop {spec['hop']}"
+        ).configure_view(strokeWidth=0))
+    return panels
+
+
+def _sc_show(res: Dict[str, Any], case_id: str, source_id: str, relative: bool, norm_mode: Optional[str]) -> None:
+    import json as _json
+
+    from services.audio import segment_comparison as SC
+
+    items = res["items"]
+    for inc in res.get("incidents", []):
+        st.error(f"SHA-256 changed while the segments were read: integrity incident {inc}.")
+    st.dataframe(pd.DataFrame([{
+        "Segment": it["role"], "Recording": it["segment"]["source_name"], "Flag": it["segment"]["origin_title"],
+        "Label": it["segment"]["label"],
+        "Flagged": (f"at {_fmt_t(it['segment']['t_start'])}" if it["segment"]["is_boundary"] else
+                    f"{_fmt_t(it['segment']['t_start'])} - {_fmt_t(it['segment']['t_end'])}"),
+        "Window loaded": f"{_fmt_t(it['audio']['start_s'])} - {_fmt_t(it['audio']['end_s'])}"
+                         + (" (recording ends)" if it["audio"]["truncated"] else ""),
+        "Sample rate (Hz)": it["audio"]["sample_rate"], "Native rate (Hz)": it["audio"]["native_sample_rate"],
+        "Resampled": it["audio"]["resample_method"] or "no",
+        "Channels": f"{it['audio']['channels']} ({it['audio']['layout']})",
+        "Codec": f"{it['audio']['codec']} ({'lossless' if it['audio']['lossless'] else 'lossy'})",
+        "Original file": "unchanged (SHA-256 before = after)" if it["sha256_before"] and it["sha256_after"] == it["sha256_before"] else "CHANGED",
+        "SHA-256": f"{it['sha256_after'][:16]}...",
+    } for it in items]), width="stretch", hide_index=True)
+
+    st.markdown("**Waveform**")
+    panels, notes = _sc_waveform_chart(items, relative, norm_mode)
+    for i, panel in enumerate(panels):
+        st.altair_chart(panel, width="stretch", height=260, key=f"sc_wave_{case_id}_{source_id}_{i}")
+    st.caption("Shaded: the flagged span. Red dashed lines: flagged times (a boundary has one line). Grey dashed "
+               "lines: the clipping level (+/-0.999). Every panel uses the same seconds per pixel. " + " ".join(notes))
+
+    st.markdown("**Measurements (raw samples)**")
+    rows = []
+    for it in items:
+        for part in SC.region_stats(it["audio"], it["segment"]):
+            for s in part["stats"]:
+                rows.append({"Segment": it["role"], "Part": part["part"],
+                             "From": _fmt_t(part["t_start"]), "To": _fmt_t(part["t_end"]), "Channel": s["channel"],
+                             "Samples": s["n_samples"], "Peak dBFS": s.get("peak_dbfs"), "RMS dBFS": s.get("rms_dbfs"),
+                             "Crest factor (dB)": s.get("crest_factor_db"),
+                             "Clipped %": None if s.get("clipped_share") is None else round(100 * s["clipped_share"], 4),
+                             "Digital zero %": None if s.get("digital_zero_share") is None
+                             else round(100 * s["digital_zero_share"], 4),
+                             "DC offset": s.get("dc_offset")})
+    st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+    comp = res.get("comparison")
+    if comp:
+        st.markdown("**Comparison of the two loaded windows (B minus A)**")
+        st.dataframe(pd.DataFrame([{"Channel": l["channel"], "RMS dBFS A": l["rms_dbfs_a"],
+                                    "RMS dBFS B": l["rms_dbfs_b"], "RMS difference (dB)": l["rms_delta_db"],
+                                    "Peak dBFS A": l["peak_dbfs_a"], "Peak dBFS B": l["peak_dbfs_b"],
+                                    "Peak difference (dB)": l["peak_delta_db"]} for l in comp["levels"]]),
+                     width="stretch", hide_index=True)
+        if comp["sample_difference"] is not None:
+            st.dataframe(pd.DataFrame([{"Channel": d["channel"], "Sample-identical": "identical" if d["identical"] else "not identical",
+                                        "Differing samples": d["differing_samples"],
+                                        "Largest difference": d["max_abs_difference"],
+                                        "Difference RMS dBFS": d["difference_rms_dbfs"]}
+                                       for d in comp["sample_difference"]]),
+                         width="stretch", hide_index=True)
+        else:
+            st.caption(comp["sample_difference_refused"])
+        st.caption(comp["note"])
+
+    if st.toggle("Show spectrograms", key=f"sc_spec_{case_id}_{source_id}"):
+        max_ch = max(it["audio"]["channels"] for it in items)
+        ch = st.selectbox("Spectrogram channel", list(range(1, max_ch + 1)), key=f"sc_spec_ch_{case_id}_{source_id}")
+        for i, panel in enumerate(_sc_spectrogram_chart(items, relative, int(ch))):
+            st.altair_chart(panel, width="stretch", height=290, key=f"sc_specchart_{case_id}_{source_id}_{i}")
+        st.caption("Linear-frequency STFT (Hann window) in dB relative to full scale, one shared colour scale for "
+                   "every panel. Neighbouring frames and frequency bins are merged by their maximum for display.")
+
+    for it in items:
+        path = Path(it["audio"]["path"])
+        if path.is_file():
+            start = max(0, int(it["audio"]["start_s"]))
+            st.audio(str(path), start_time=start)
+            st.caption(f"Segment {it['role']}: the original {path.name} (read-only) from {start} s. Listen before "
+                       "relying on any figure.")
+    st.download_button("Download measurement record (JSON)",
+                       _json.dumps(res["record"], indent=1, default=str).encode("utf-8"),
+                       f"segment_comparison_{source_id}.json", "application/json", key=f"sc_dl_{case_id}_{source_id}")
+    with st.expander("Limitations"):
+        for line in SC.LIMITATIONS:
+            st.markdown(f"- {line}")
+
+
+def _render_segment_comparison(case_id: str, source_rec: Dict[str, Any], sources: List[Dict[str, Any]]) -> None:
+    from services.audio import segment_comparison as SC
+
+    source_id = source_rec["source_id"]
+    st.subheader("Alerted segment inspection and comparison")
+    st.caption(_SC_INTRO)
+    if source_rec.get("modality") not in _SC_AUDIO_MODALITIES:
+        st.caption("Select an audio recording or a CCTV file to inspect its audio.")
+        return
+    cands = _sc_candidates(case_id, source_rec)
+    st.caption(f"{len(cands)} flagged segment(s) for this recording, from its acoustic events and its newest "
+               "integrity examination. A manual time range is always available.")
+    mode = st.radio("Inspection", list(SC.MODES), key=f"sc_mode_{case_id}_{source_id}", horizontal=True)
+    seg_a = _sc_pick(case_id, source_rec, cands, f"sc_a_{case_id}_{source_id}", "Segment A (this recording)")
+    picks: List[Any] = [("A", source_rec, seg_a)]
+    if mode == SC.MODE_SAME:
+        seg_b = _sc_pick(case_id, source_rec, cands, f"sc_b_{case_id}_{source_id}", "Segment B (same recording)",
+                         default_id=(seg_a or {}).get("partner_segment_id"))
+        picks.append(("B", source_rec, seg_b))
+    elif mode == SC.MODE_OTHER:
+        others = [s for s in sources if s["source_id"] != source_id and s.get("modality") in _SC_AUDIO_MODALITIES]
+        if not others:
+            st.info("No other audio or CCTV source is registered in this case.")
+            return
+        opts = {f"{s.get('source_name', 'Unknown')} ({s.get('modality')} - {s['source_id'][:8]})": s for s in others}
+        other = opts[st.selectbox("Other source of this case (not a trusted reference)", list(opts),
+                                  key=f"sc_b_src_{case_id}_{source_id}")]
+        st.caption(SC.LIMITATIONS[2])
+        seg_b = _sc_pick(case_id, other, _sc_candidates(case_id, other),
+                         f"sc_b_{case_id}_{source_id}_{other['source_id']}", "Segment B (other case source)")
+        picks.append(("B", other, seg_b))
+    o1, o2, o3 = st.columns(3)
+    with o1:
+        context = st.number_input("Context before and after (s)", min_value=0.0, max_value=30.0,
+                                  value=SC.DEFAULT_CONTEXT_S, step=0.25, key=f"sc_ctx_{case_id}_{source_id}")
+    with o2:
+        axis = st.radio("Time axis", _SC_AXIS, key=f"sc_axis_{case_id}_{source_id}")
+    with o3:
+        norm = st.selectbox("Waveform display", list(_SC_NORM), key=f"sc_norm_{case_id}_{source_id}")
+    resample = False
+    if mode != SC.MODE_SINGLE:
+        resample = st.checkbox("If the sample rates differ, resample segment B to segment A's rate (explicit; "
+                               "recorded with the result)", key=f"sc_resample_{case_id}_{source_id}")
+    ready = all(seg is not None for _, _, seg in picks)
+    rkey = f"sc_result_{case_id}_{source_id}"
+    if st.button("Load segments", type="primary", key=f"sc_run_{case_id}_{source_id}", disabled=not ready):
+        with st.spinner("Reading the segments (the originals are only read)..."):
+            st.session_state[rkey] = _sc_load(case_id, mode, picks, float(context), resample)
+    res = st.session_state.get(rkey)
+    if not res:
+        st.caption("Choose the segment(s) and press Load segments.")
+        return
+    if res.get("error"):
+        st.error(res["error"])
+        return
+    st.caption(f"Loaded: {res['mode']}, context {res['context_s']} s. Change a choice above and load again to "
+               "update; the time axis and display options apply immediately.")
+    _sc_show(res, case_id, source_id, axis == _SC_AXIS[1], _SC_NORM[norm])
 
 
 if __name__ == "__main__":

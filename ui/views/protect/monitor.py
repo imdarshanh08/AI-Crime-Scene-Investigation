@@ -39,6 +39,13 @@ SCHEMES = {"rtsp": 554, "rtsps": 322, "http": 80, "https": 443, "rtmp": 1935}
 _CAM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,39}$")
 
 
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
 def _run_pass(**kwargs) -> Dict[str, Any]:
     """A bounded pass; an unexpected failure (model, device, codec) is reported, not raised into the page."""
     try:
@@ -351,7 +358,7 @@ def _replay_player(sel, path, target) -> None:
                f"{int(dur // 60):02d}:{int(dur % 60):02d} (frame {cur} / {total}; time from the file's frame rate)")
     v1, v2 = st.columns([3, 1])
     with v1:
-        st.image(frame["frame_rgb"], caption=f"Replay frame {cur} ({t:.2f} s); default zone outline shown",
+        st.image(frame["frame_rgb"], caption=f"Replay frame {cur} ({t:.2f} s); active monitoring boundaries overlaid",
                  width="stretch")
     with v2:
         dets = frame.get("detections", [])
@@ -392,7 +399,7 @@ def _replay_pass(sel, path, target) -> None:
         _ensure_replay_camera()
         if not _gate_case_source(sel, fresh=True):
             return
-    with st.spinner("Running one bounded pass with YOLOv8n and the configured rules…"):
+    with st.spinner(f"Running one bounded pass with {_detector_label()} and the configured rules…"):
         res = _run_pass(stream_source=path, camera_id=target["camera_id"], camera_name=target["camera_name"],
                         location=target["location"], is_simulation_mode=True)
     C.log_pass("RECORDED", target["camera_id"], sel["name"], res)

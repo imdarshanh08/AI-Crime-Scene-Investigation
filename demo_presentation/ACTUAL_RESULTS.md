@@ -1,0 +1,117 @@
+# Actual results of the presentation analyses
+
+Database: `D:\CrimeInvestigationAI\database\investigation_master.db`. Finished: 2026-12-06T19:02:21. Produced by `tools/presentation_cases/run_analyses.py`, which calls the same services as the UI; each line below copies the service's own verdict. Failures are listed, not hidden.
+
+Steps: 51; failed: 0.
+
+- **JST.video_exam** `JST_CAM01_lobby_earlier_recording_ORIGINAL.mpg`: POTENTIAL_TAMPERING - 1 strong and 2 moderate indicator(s): DUPLICATE_PTS, PRESENTATION_GAP. (exam FX-20261206184436-FFC4E8, SHA-256 verified fafff382d83c...)
+- **JST.video_exam** `JST_CAM01_lobby_counter_ALTERED_segment_removed.mp4`: NO_ANOMALY - No moderate or strong indicators in any test. (exam FX-20261206184436-DCFC69, SHA-256 verified 38d1140be091...)
+- **JST.video_exam** `JST_CAM01_lobby_counter_ORIGINAL.mpg`: POTENTIAL_TAMPERING - 1 strong and 2 moderate indicator(s): DUPLICATE_PTS, PRESENTATION_GAP. (exam FX-20261206184435-1A316B, SHA-256 verified 39e1ad6e4864...)
+- **JST.cctv_detection**: job COMPLETED; per recording: JST_CAM01_lobby_earlier_recording_ORIGINAL.mpg analysed 26 obs; JST_CAM01_lobby_counter_ALTERED_segment_removed.mp4 analysed 19 obs; JST_CAM01_lobby_counter_ORIGINAL.mpg analysed 19 obs
+  - observations by source/class: {'38d1140be091 bird': 2, '38d1140be091 person': 17, '39e1ad6e4864 person': 19, 'fafff382d83c bird': 1, 'fafff382d83c person': 25}
+- **JST.transcription** `JST_AUD01_owner_phone_report_SYNTHETIC_ALTERED_duplicated_phrase.wav`: Whisper base, 7 segment(s): Speech detected [EN]: "Hello, I am calling from Mira Silver works on the ground floor of the lake view office building." Speech detected [EN]: "I want to report a theft." Speech detected [EN]: "Our courier brought a black bag with 12 silver necklaces at about 10 past 4 this afternoon." Speech detected [EN]: "He put the bag down at the leaflet counter in the lobby while he asked for directions." Speech detected [EN]: "When he turned back, the bag was gone." Speech detected [EN]: "There is a camer...
+- **JST.transcription** `JST_AUD01_owner_phone_report_SYNTHETIC_ORIGINAL.wav`: Whisper base, 7 segment(s): Speech detected [EN]: "Hello, I am calling from Mira Silver Works on the ground floor of the lake view office building." Speech detected [EN]: "I want to report a theft." Speech detected [EN]: "Our courier brought a black bag with 12 silver necklaces at about 10 past 4 this afternoon." Speech detected [EN]: "He put the bag down at the leaflet counter in the lobby while he asked for directions." Speech detected [EN]: "When he turned back, the bag was gone." Speech detected [EN]: "There is a camer...
+- **JST.unified.AUDIO-01** `JST_AUD01_owner_phone_report_SYNTHETIC_ORIGINAL.wav`: PASS (DF01_SHA256=PASS, DF_AUD_META=PASS, DF_AUD_AUDIT=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_AUD_AUDIT: Clipping ratio=0.0000, discontinuities=0
+- **JST.unified.AUDIO-02** `JST_AUD01_owner_phone_report_SYNTHETIC_ALTERED_duplicated_phrase.wav`: PASS (DF01_SHA256=PASS, DF_AUD_META=PASS, DF_AUD_AUDIT=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_AUD_AUDIT: Clipping ratio=0.0000, discontinuities=0
+- **JST.unified.AUDIO-03** `JST_AUD02_lobby_footsteps_ESC50.wav`: PASS (DF01_SHA256=PASS, DF_AUD_META=PASS, DF_AUD_AUDIT=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_AUD_AUDIT: Clipping ratio=0.0000, discontinuities=0
+- **JST.unified.PHOTO-01** `JST_PHOTO01_still_bag_at_counter_t19s.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=7.00, max=60.00
+- **JST.unified.PHOTO-02** `JST_PHOTO02_still_bag_pickup_t40s.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=8.00, max=59.00
+- **JST.unified.PHOTO-03** `JST_PHOTO03_catalogue_silver_necklace_ORIGINAL.jpg`: PASS (DF01_SHA256=PASS, DF_IMG_EXIF=PASS, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format JPEG, EXIF tags: 44
+  - DF_IMG_ELA: ELA p95=3.00, max=59.00
+- **JST.unified.PHOTO-04** `JST_PHOTO03_catalogue_silver_necklace_ALTERED_region_edit.jpg`: PASS (DF01_SHA256=PASS, DF_IMG_EXIF=PASS, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format JPEG, EXIF tags: 44
+  - DF_IMG_ELA: ELA p95=0.00, max=14.00
+- **JST.unified.PHOTO-05** `JST_DOC01_incident_narrative_SYNTHETIC.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=2.00, max=85.00
+- **JST.unified.PHOTO-06** `JST_DOC02_witness_statement_SYNTHETIC.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=1.00, max=85.00
+- **JST.audio_exam.original** `JST_AUD01_owner_phone_report_SYNTHETIC_ORIGINAL.wav`: POTENTIAL_TAMPERING - ['Strong indicator: 747 ms of exact digital zero inside audible sound (before -22 dBFS, after -19 dBFS). Consistent with removed or muted audio, or an inserted gap.', 'Strong indicator: 750 ms of exact digital zero inside audible sound (before -27 dBFS, after -20 dBFS). Consistent with removed or muted audio, or an inserted gap.', 'Strong indicator: 750 ms of exact digital zero inside audible sound (before -25 dBFS, after -20 dBFS). Consistent with removed or muted audio, or an inserted gap.']; repeated-segment pairs: 0
+- **JST.audio_exam.altered_vs_original** `JST_AUD01_owner_phone_report_SYNTHETIC_ALTERED_duplicated_phrase.wav`: HIGH_CONCERN - ['At 31.78-31.90 s, independent checks coincide: digital silence (exact-zero runs) (moderate), duplicated segments (strong)']; repeated-segment pairs: 1
+- **JST.integrity.A_standard_export_altered**: HIGH FORENSIC CONCERN - Several high-severity differences and/or stream indicators (indicators, not proof).
+  - {'characteristic': 'Container format', 'severity': 'high', 'examined_value': 'mov,mp4,m4a,3gp,3g2,mj2', 'reference_value': 'mpeg', 'note': 'Container format differs: examined=mov,mp4,m4a,3gp,3g2,mj2, reference=mpeg.'}
+  - {'characteristic': 'Video codec', 'severity': 'high', 'examined_value': 'h264', 'reference_value': 'mpeg1video', 'note': 'Video codec differs: examined=h264, reference=mpeg1video.'}
+  - {'characteristic': 'Frame-rate mode (CFR/VFR)', 'severity': 'moderate', 'examined_value': 'CFR', 'reference_value': 'VFR', 'note': 'Frame-rate mode (CFR/VFR) differs: examined=CFR, reference=VFR.'}
+  - {'characteristic': 'Compression / Bitrate', 'severity': 'moderate', 'examined_value': 2679.1, 'reference_value': 724.0, 'note': 'Bitrate differs by 3.70x (examined=2679.1 kbps vs reference=724.0 kbps).'}
+- **JST.integrity.B_df_workflow_altered**: NO_ANOMALY - No anomaly detected (not proof of authenticity)
+- **JST.integrity.B_df_workflow_original**: POTENTIAL_TAMPERING - Potential tampering indicators (not proof)
+- **JST.integrity.C_mode3_altered_vs_original**: HIGH FORENSIC CONCERN - 
+  - {'kind': 'MISSING_FRAMES_VS_ORIGINAL', 'severity': 'high', 'count': 108, 'segments': ['{...}'], 'message': '108 original frame(s) inside the covered window have no match in the submitted footage (1 segment(s), first at original frame 965). An indicator for review (deletion is one possible explanatio...
+  - {'kind': 'REORDERED_FRAME_SEQUENCE', 'severity': 'high', 'count': 2, 'message': 'The aligned frame sequence moves backwards relative to the original 2 time(s), outside static runs. An indicator for review, not proof.'}
+  - {'kind': 'ENCODING_DIFFERENCE', 'severity': 'low', 'differences': ['video_codec: orig=mpeg1video vs sub=h264'], 'message': 'The submitted file is not bit-identical and its encoding differs from the original (consistent with re-export/transcoding): video_codec: orig=mpeg1video vs sub=h264'}
+- **JST.photo_detection** `JST_PHOTO01_still_bag_at_counter_t19s.png`: []
+- **JST.photo_detection** `JST_PHOTO02_still_bag_pickup_t40s.png`: []
+- **JST.photo_detection** `JST_PHOTO03_catalogue_silver_necklace_ORIGINAL.jpg`: []
+- **JST.photo_detection** `JST_PHOTO03_catalogue_silver_necklace_ALTERED_region_edit.jpg`: []
+- **JST.documents.PHOTO-05** `JST_DOC01_incident_narrative_SYNTHETIC.png`: artifact DOC-081b18-001, type DATED_INCIDENT_DOCUMENT, entities {'dates': [], 'times': ['16:10', '16:25'], 'monetary_amounts': [], 'phone_numbers': [], 'identification_codes': [], 'license_plates': []}
+- **JST.documents.PHOTO-06** `JST_DOC02_witness_statement_SYNTHETIC.png`: artifact DOC-01e2e5-002, type IDENTIFICATION_BADGE_OR_PERMIT, entities {'dates': [], 'times': ['14:00', '16:10', '17:05'], 'monetary_amounts': [], 'phone_numbers': [], 'identification_codes': [], 'license_plates': []}
+- **JST.graph**: 118 nodes, 171 edges, 0 contradiction(s), anchored sources 2, broken references 0; node types {'Audio Recording': 3, 'Image': 6, 'Video Recording': 3, 'Camera': 3, 'Location': 1, 'Forensic examination': 3, 'Observation': 64, 'Transcript Segment': 14, 'Person Track': 19, 'Object': 2}
+- **JST.report**: PDF `Forensic_Report_INV-DEMO-JEWELLERY-SHOP-THEFT-PRESENTATION_20261206_185918.pdf` (37435 bytes)
+- **RB.video_exam** `RB_CAM_stairway_ORIGINAL.mp4`: NO_ANOMALY - No moderate or strong indicators in any test. (exam FX-20261206184438-BE499E, SHA-256 verified 1b5f03ab6ba0...)
+- **RB.video_exam** `RB_CAM12_living_room_ALTERED_segment_removed.mp4`: POTENTIAL_TAMPERING - 38 strong and 0 moderate indicator(s): CONTINUITY_DISCONTINUITY. (exam FX-20261206184438-FF8DE7, SHA-256 verified bf116505eb79...)
+- **RB.video_exam** `RB_CAM12_living_room_ORIGINAL.mp4`: POTENTIAL_TAMPERING - 39 strong and 0 moderate indicator(s): CONTINUITY_DISCONTINUITY. (exam FX-20261206184437-931956, SHA-256 verified 50cc45dd49ff...)
+- **RB.video_exam** `RB_CAM_gate_lock_ORIGINAL.mp4`: NO_ANOMALY - No moderate or strong indicators in any test. (exam FX-20261206184437-9B6F88, SHA-256 verified 810019db266f...)
+- **RB.cctv_detection**: job COMPLETED; per recording: RB_CAM_stairway_ORIGINAL.mp4 analysed 9 obs; RB_CAM12_living_room_ALTERED_segment_removed.mp4 analysed 76 obs; RB_CAM12_living_room_ORIGINAL.mp4 analysed 95 obs; RB_CAM_gate_lock_ORIGINAL.mp4 analysed 19 obs
+  - observations by source/class: {'1b5f03ab6ba0 person': 9, '50cc45dd49ff backpack': 1, '50cc45dd49ff cell phone': 2, '50cc45dd49ff couch': 8, '50cc45dd49ff dining table': 1, '50cc45dd49ff handbag': 12, '50cc45dd49ff person': 29, '50cc45dd49ff potted plant': 21, '50cc45dd49ff sink': 1, '50cc45dd49ff suitcase': 1, '50cc45dd49ff tv': 19, '810019db266f person': 16, '810019db266f vase': 3, 'bf116505eb79 cell phone': 1, 'bf116505eb79 couch': 6, 'bf116505eb79 dining table': 1, 'bf116505eb79 handbag': 9, 'bf116505eb79 laptop': 1, 'bf116505eb79 person': 25, 'bf116505eb79 potted plant': 16, 'bf116505eb79 sink': 1, 'bf116505eb79 suitca...
+- **RB.transcription** `RB_AUD01_neighbour_voice_message_SYNTHETIC_ORIGINAL.wav`: Whisper base, 8 segment(s): Speech detected [EN]: "Hi, this is your neighbor from number 14." Speech detected [EN]: "Last night at around half past 2 I woke up because the dog was barking." Speech detected [EN]: "From my window I saw two people in dark clothes and face coverings near your side gate." Speech detected [EN]: "One of them was carrying a black backpack and the other one was holding something flat like" Speech detected [EN]: "a laptop." Speech detected [EN]: "They walked towards the main road and I lost sight of...
+- **RB.transcription** `RB_AUD01_neighbour_voice_message_SYNTHETIC_ALTERED_words_removed.wav`: Whisper base, 8 segment(s): Speech detected [EN]: "Hi, this is your neighbour from number 14." Speech detected [EN]: "Last night at around half past 2 I woke up because the dog was barking." Speech detected [EN]: "From my window I saw near your side gate." Speech detected [EN]: "One of them was carrying a black backpack and the other one was holding something flat like" Speech detected [EN]: "a laptop." Speech detected [EN]: "They walked towards the main road and I lost sight of them." Speech detected [EN]: "I did not see ...
+- **RB.unified.AUDIO-04** `RB_AUD01_neighbour_voice_message_SYNTHETIC_ORIGINAL.wav`: PASS (DF01_SHA256=PASS, DF_AUD_META=PASS, DF_AUD_AUDIT=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_AUD_AUDIT: Clipping ratio=0.0000, discontinuities=0
+- **RB.unified.AUDIO-05** `RB_AUD01_neighbour_voice_message_SYNTHETIC_ALTERED_words_removed.wav`: PASS (DF01_SHA256=PASS, DF_AUD_META=PASS, DF_AUD_AUDIT=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_AUD_AUDIT: Clipping ratio=0.0000, discontinuities=0
+- **RB.unified.AUDIO-06** `RB_AUD02_dog_barking_ESC50.wav`: PASS (DF01_SHA256=PASS, DF_AUD_META=PASS, DF_AUD_AUDIT=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_AUD_AUDIT: Clipping ratio=0.0000, discontinuities=0
+- **RB.unified.PHOTO-09** `RB_PHOTO02_still_living_room_t01s.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=2.00, max=15.00
+- **RB.unified.PHOTO-10** `RB_PHOTO03_still_laptop_taken_t20s.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=2.00, max=15.00
+- **RB.unified.PHOTO-11** `RB_PHOTO04_reference_laptop_and_phone.jpg`: PASS (DF01_SHA256=PASS, DF_IMG_EXIF=PASS, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format JPEG, EXIF tags: 23
+  - DF_IMG_ELA: ELA p95=0.00, max=8.00
+- **RB.unified.PHOTO-12** `RB_DOC01_incident_narrative_SYNTHETIC.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=2.00, max=85.00
+- **RB.unified.PHOTO-13** `RB_DOC02_witness_statement_SYNTHETIC.png`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format PNG, EXIF tags: 0
+  - DF_IMG_ELA: ELA p95=1.00, max=85.00
+- **RB.audio_exam.original** `RB_AUD01_neighbour_voice_message_SYNTHETIC_ORIGINAL.wav`: HIGH_CONCERN - ['Strong indicator (digital silence (exact-zero runs)) plus a corroborated boundary at 32.04 s.']; repeated-segment pairs: 0
+- **RB.audio_exam.altered_vs_original** `RB_AUD01_neighbour_voice_message_SYNTHETIC_ALTERED_words_removed.wav`: HIGH_CONCERN - ['Strong indicator (digital silence (exact-zero runs)) plus a corroborated boundary at 28.79 s.']; repeated-segment pairs: 0
+- **RB.integrity.A_standard_export_altered**: NO SIGNIFICANT ANOMALY DETECTED - 9 compared propert(ies) agree with the baseline and no stream indicators were found (not proof of authenticity).
+  - {'characteristic': 'Encoder tag metadata', 'severity': 'low', 'examined_value': 'Lavf62.12.102', 'reference_value': 'Elemental H.264', 'note': 'Encoder tag metadata differs: examined=Lavf62.12.102, reference=Elemental H.264.'}
+- **RB.integrity.B_df_workflow_altered**: POTENTIAL_TAMPERING - Potential tampering indicators (not proof)
+- **RB.integrity.B_df_workflow_original**: POTENTIAL_TAMPERING - Potential tampering indicators (not proof)
+- **RB.integrity.C_mode3_altered_vs_original**: HIGH FORENSIC CONCERN - 
+  - {'kind': 'MISSING_FRAMES_VS_ORIGINAL', 'severity': 'high', 'count': 99, 'segments': ['{...}', '{...}', '{...}', '{...}', '{...}', '{...}'], 'message': '99 original frame(s) inside the covered window have no match in the submitted footage (6 segment(s), first at original frame 193). An indicator for ...
+  - {'kind': 'ADDITIONAL_OR_SUBSTITUTED_FRAMES', 'severity': 'high', 'count': 10, 'sample_indices': [192, 193, 194, 195, 196, 197, 198, 204, 205, 206], 'message': '10 submitted frame(s) inside the aligned window match no original frame. An indicator for review (insertion or substitution are possible exp...
+  - {'kind': 'REORDERED_FRAME_SEQUENCE', 'severity': 'high', 'count': 3, 'message': 'The aligned frame sequence moves backwards relative to the original 3 time(s), outside static runs. An indicator for review, not proof.'}
+  - {'kind': 'NOT_BIT_IDENTICAL', 'severity': 'info', 'message': 'The submitted file is not byte-identical to the original although the measured encoding parameters agree.'}
+- **RB.photo_detection** `RB_PHOTO04_reference_laptop_and_phone.jpg`: [['mouse', 0.933], ['cell phone', 0.912], ['laptop', 0.687], ['laptop', 0.582]]
+- **RB.photo_detection** `RB_PHOTO01_forced_door_lock_ORIGINAL.jpg`: [['skateboard', 0.715]]
+- **RB.photo_detection** `RB_PHOTO01_forced_door_lock_ALTERED_exif_date.jpg`: [['skateboard', 0.715]]
+- **RB.photo_detection** `RB_PHOTO02_still_living_room_t01s.png`: [['person', 0.89], ['person', 0.75], ['tv', 0.545], ['potted plant', 0.515], ['cell phone', 0.358]]
+- **RB.photo_detection** `RB_PHOTO03_still_laptop_taken_t20s.png`: [['couch', 0.569], ['potted plant', 0.528], ['person', 0.518]]
+- **RB.documents.PHOTO-12** `RB_DOC01_incident_narrative_SYNTHETIC.png`: artifact DOC-4d2659-003, type VEHICLE_OR_TRANSIT_DOCUMENT, entities {'dates': [], 'times': ['02:32:30', '02:30'], 'monetary_amounts': [], 'phone_numbers': [], 'identification_codes': [], 'license_plates': []}
+- **RB.documents.PHOTO-13** `RB_DOC02_witness_statement_SYNTHETIC.png`: artifact DOC-6306fc-004, type DATED_INCIDENT_DOCUMENT, entities {'dates': [], 'times': ['02:30', '09:40'], 'monetary_amounts': [], 'phone_numbers': [], 'identification_codes': [], 'license_plates': []}
+- **RB.graph**: 306 nodes, 491 edges, 0 contradiction(s), anchored sources 3, broken references 0; node types {'Image': 7, 'Audio Recording': 3, 'Video Recording': 4, 'Camera': 4, 'Location': 3, 'Forensic examination': 4, 'Observation': 213, 'Transcript Segment': 16, 'Object': 23, 'Person Track': 19, 'Personal Belonging': 10}
+- **RB.report**: PDF `Forensic_Report_INV-DEMO-RESIDENTIAL-BURGLARY-PRESENTATION_20261206_190146.pdf` (38207 bytes)
+- **FIND.MW.wallet_exact**: UNSUPPORTED_CLASS - Unsupported object class: 'wallet'. The current YOLO11s COCO detector cannot directly detect this object, so no substitute detection was run. [classes [], mapping UNSUPPORTED_CLASS, appearances 0, first None s, reference photo used True]
+- **FIND.MW.wallet_proxy_with_reference**: COMPLETED - Found 39 PROXY_CLASS candidate(s) (book, cell phone, handbag) for 'wallet'. NOT verified as 'wallet'. [classes ['book', 'cell phone', 'handbag'], mapping PROXY, appearances 39, first 6.88 s, reference photo used True]
+- **FIND.MK.keys_exact**: UNSUPPORTED_CLASS - Unsupported object class: 'keys'. The current YOLO11s COCO detector cannot directly detect this object, so no substitute detection was run. [classes [], mapping UNSUPPORTED_CLASS, appearances 0, first None s, reference photo used True]
+- **FIND.MK.keys_proxy_with_reference**: COMPLETED - Found 1 PROXY_CLASS candidate(s) (remote, scissors) for 'keys'. NOT verified as 'keys'. [classes ['remote', 'scissors'], mapping PROXY, appearances 1, first 0.4 s, reference photo used True]
+- **RB.unified.PHOTO-07** `RB_PHOTO01_forced_door_lock_ORIGINAL.jpg`: PASS (DF01_SHA256=PASS, DF_IMG_EXIF=PASS, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format JPEG, EXIF tags: 36
+  - DF_IMG_ELA: ELA p95=5.00, max=49.00
+- **RB.unified.PHOTO-08** `RB_PHOTO01_forced_door_lock_ALTERED_exif_date.jpg`: WARNING (DF01_SHA256=PASS, DF_IMG_EXIF=WARNING, DF_IMG_ELA=PASS, DF_VIDEO_CONTINUITY=NOT APPLICABLE, DF_AUDIO_STREAM=NOT APPLICABLE, DF_ENHANCEMENT_GUARD=NOT APPLICABLE, DF_HYPOTHESIS_LINK=NOT EXECUTED)
+  - DF_IMG_EXIF: Format JPEG, EXIF tags: 36. EXIF DateTimeOriginal (2026:12:05 03:05:00) differs from DateTimeDigitized (2014:03:13 18:57:54); a camera normally writes the same capture time to both. Consistent with an edited capture date...
+  - DF_IMG_ELA: ELA p95=5.00, max=49.00

@@ -166,6 +166,109 @@ def init_database() -> None:
             );
         """)
     _run_migrations()
+    _ensure_case_evidence_links()
+    _ensure_protect_alert_case_column()
+    _ensure_protect_boundaries_table()
+
+
+def _ensure_protect_alert_case_column() -> None:
+    """Add protect_alerts.investigation_id where migration 13 ran before that column joined its list.
+
+    Additive and idempotent (ADD COLUMN only when missing; existing rows get ''). Without it, importing an alert
+    into a case could not record the case, and the Event Timeline failed with 'no such column'.
+    """
+    with get_db_connection() as c:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(protect_alerts)").fetchall()}
+        if cols and "investigation_id" not in cols:
+            c.execute("ALTER TABLE protect_alerts ADD COLUMN investigation_id TEXT DEFAULT ''")
+
+
+# -------------------------------------------------------------
+# CASE EVIDENCE LINKS (additive; no schema_version bump, no existing row touched)
+# -------------------------------------------------------------
+_CASE_LINKS_DDL = """
+    CREATE TABLE IF NOT EXISTS case_evidence_links (
+        link_source_id TEXT PRIMARY KEY,      -- this investigation's exhibit row in evidence_sources
+        investigation_id TEXT NOT NULL,       -- the investigation the evidence is linked into
+        original_source_id TEXT NOT NULL,     -- the registered original (held by another investigation)
+        sha256_hash TEXT NOT NULL,            -- identical full SHA-256, re-verified at link time
+        linked_at TEXT NOT NULL,
+        linked_by TEXT NOT NULL DEFAULT '',
+        reason TEXT DEFAULT '',
+        UNIQUE (investigation_id, sha256_hash),
+        FOREIGN KEY (link_source_id) REFERENCES evidence_sources(source_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_case_links_sha ON case_evidence_links(sha256_hash);
+    CREATE INDEX IF NOT EXISTS idx_case_links_inv ON case_evidence_links(investigation_id);
+"""
+
+
+def _ensure_case_evidence_links(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the cross-case evidence link table if it is missing (idempotent, additive)."""
+    if conn is not None:
+        conn.executescript(_CASE_LINKS_DDL)
+        return
+    with get_db_connection() as c:
+        c.executescript(_CASE_LINKS_DDL)
+
+
+def save_case_evidence_link(link_source_id: str, investigation_id: str, original_source_id: str,
+                            sha256_hash: str, linked_by: str = "", reason: str = "") -> Dict[str, Any]:
+    """Record that ``link_source_id`` (an exhibit row of ``investigation_id``) is the same verified file as a
+    registered original. Plain INSERT: a second link of the same file into the same case fails loudly."""
+    _ensure_case_evidence_links()
+    with get_db_connection() as conn:
+        conn.execute(
+            "INSERT INTO case_evidence_links (link_source_id, investigation_id, original_source_id, sha256_hash, "
+            "linked_at, linked_by, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (link_source_id, investigation_id, original_source_id, sha256_hash.lower(), _now(), linked_by, reason),
+        )
+        row = conn.execute("SELECT * FROM case_evidence_links WHERE link_source_id = ?", (link_source_id,)).fetchone()
+        return dict(row) if row else {}
+
+
+def get_case_evidence_links(investigation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Cross-case evidence links, optionally only those of one investigation."""
+    _ensure_case_evidence_links()
+    with get_db_connection() as conn:
+        if investigation_id:
+            rows = conn.execute("SELECT * FROM case_evidence_links WHERE investigation_id = ? ORDER BY linked_at",
+                                (investigation_id,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM case_evidence_links ORDER BY linked_at").fetchall()
+        return [dict(r) for r in rows]
+
+
+def link_shared_paths() -> Dict[str, set]:
+    """Stored files registered by several investigations ONLY through recorded cross-case links.
+
+    Returns {file_path: {investigation_id, ...}}. A path shared any other way (legacy duplicates) is not listed
+    and stays ambiguous for path-based ownership.
+    """
+    links = {l["link_source_id"]: l["original_source_id"] for l in get_case_evidence_links()}
+    if not links:
+        return {}
+    by_path: Dict[str, List[Dict[str, Any]]] = {}
+    for s in get_all_sources():
+        if s.get("file_path"):
+            by_path.setdefault(str(s["file_path"]), []).append(s)
+    shared: Dict[str, set] = {}
+    for path, rows in by_path.items():
+        owners = {str(r.get("investigation_id") or "") for r in rows}
+        if len(owners) < 2:
+            continue
+        originals = {str(r["source_id"]) for r in rows if str(r["source_id"]) not in links}
+        if len(originals) == 1 and all(links.get(str(r["source_id"])) in originals
+                                       for r in rows if str(r["source_id"]) not in originals):
+            shared[path] = owners
+    return shared
+
+
+def get_case_evidence_link(link_source_id: str) -> Optional[Dict[str, Any]]:
+    _ensure_case_evidence_links()
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM case_evidence_links WHERE link_source_id = ?", (link_source_id,)).fetchone()
+        return dict(row) if row else None
 
 
 # -------------------------------------------------------------
@@ -1608,7 +1711,7 @@ def get_sources_for_case(
             params.append(modality)
         if exclude_test:
             q += " AND source_id NOT LIKE 'src_prot_%' AND UPPER(source_id) NOT LIKE '%TEST%' AND UPPER(source_name) NOT LIKE '%UNITTEST%'"
-        q += " ORDER BY upload_time DESC"
+        q += " ORDER BY upload_time DESC, rowid ASC"
         rows = conn.execute(q, tuple(params)).fetchall()
         return [dict(r) for r in rows]
 
@@ -2254,12 +2357,32 @@ def save_acoustic_events(events: List[Dict[str, Any]]) -> int:
             else:
                 c_status = str(ev.get("confidence_status") or "NOT_APPLICABLE").strip().upper()
                 stored_conf = _ACOUSTIC_CONFIDENCE_SENTINELS.get(c_status, -1.0)
+            # Upsert (was INSERT OR REPLACE, which reset reviewer verdicts on every re-analysis). An investigator's
+            # review is kept when the re-detected event is the same (same window and label); if the detection under
+            # this id changed, the old verdict does not transfer and the event returns to Pending.
             conn.execute("""
-                INSERT OR REPLACE INTO acoustic_events (
+                INSERT INTO acoustic_events (
                     event_id, investigation_id, source_id, start_sec, end_sec,
                     event_label, confidence, is_impulse, spectral_summary,
                     review_status, reviewer_notes, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    review_status = CASE WHEN acoustic_events.start_sec = excluded.start_sec
+                        AND acoustic_events.end_sec = excluded.end_sec
+                        AND acoustic_events.event_label = excluded.event_label
+                        AND acoustic_events.source_id = excluded.source_id
+                        AND acoustic_events.investigation_id = excluded.investigation_id
+                        THEN acoustic_events.review_status ELSE excluded.review_status END,
+                    reviewer_notes = CASE WHEN acoustic_events.start_sec = excluded.start_sec
+                        AND acoustic_events.end_sec = excluded.end_sec
+                        AND acoustic_events.event_label = excluded.event_label
+                        AND acoustic_events.source_id = excluded.source_id
+                        AND acoustic_events.investigation_id = excluded.investigation_id
+                        THEN acoustic_events.reviewer_notes ELSE excluded.reviewer_notes END,
+                    investigation_id = excluded.investigation_id, source_id = excluded.source_id,
+                    start_sec = excluded.start_sec, end_sec = excluded.end_sec, event_label = excluded.event_label,
+                    confidence = excluded.confidence, is_impulse = excluded.is_impulse,
+                    spectral_summary = excluded.spectral_summary, created_at = excluded.created_at
             """, (
                 ev["event_id"], ev.get("investigation_id", "INV-2026-HQ-0941"),
                 ev["source_id"], float(ev["start_sec"]), float(ev["end_sec"]),
@@ -2890,6 +3013,230 @@ def _ensure_protect_camera_exists(conn: sqlite3.Connection, camera_id: str) -> N
             now_str,
             now_str,
         ))
+
+
+_PROTECT_BOUNDARIES_DDL = """
+    CREATE TABLE IF NOT EXISTS protect_boundaries (
+        boundary_id TEXT PRIMARY KEY,
+        camera_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        boundary_type TEXT NOT NULL,
+        geometry_json TEXT NOT NULL,
+        direction_mode TEXT NOT NULL DEFAULT 'BOTH',
+        dwell_threshold_sec REAL NOT NULL DEFAULT 0.0,
+        target_classes_json TEXT NOT NULL DEFAULT '["person"]',
+        cooldown_sec REAL NOT NULL DEFAULT 5.0,
+        priority TEXT NOT NULL DEFAULT 'MEDIUM',
+        color_hex TEXT NOT NULL DEFAULT '#38BDF8',
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        source_mode TEXT NOT NULL DEFAULT 'manual',
+        rule_id TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (camera_id) REFERENCES protect_cameras(camera_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_protect_boundaries_cam ON protect_boundaries(camera_id);
+    CREATE INDEX IF NOT EXISTS idx_protect_boundaries_type ON protect_boundaries(boundary_type);
+"""
+
+
+def _ensure_protect_boundaries_table(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create protect_boundaries table additively if missing (idempotent, preserves schema_version=19)."""
+    if conn is not None:
+        conn.executescript(_PROTECT_BOUNDARIES_DDL)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(protect_boundaries)").fetchall()}
+        if cols and "description" not in cols:
+            conn.execute("ALTER TABLE protect_boundaries ADD COLUMN description TEXT DEFAULT ''")
+        return
+    with get_db_connection() as c:
+        c.executescript(_PROTECT_BOUNDARIES_DDL)
+        cols = {r[1] for r in c.execute("PRAGMA table_info(protect_boundaries)").fetchall()}
+        if cols and "description" not in cols:
+            c.execute("ALTER TABLE protect_boundaries ADD COLUMN description TEXT DEFAULT ''")
+
+
+def save_protect_boundary(
+    *,
+    boundary_id: str,
+    camera_id: str,
+    name: str,
+    boundary_type: str,
+    geometry: List[List[float]],
+    direction_mode: str = "BOTH",
+    dwell_threshold_sec: float = 0.0,
+    target_classes: Optional[List[str]] = None,
+    cooldown_sec: float = 5.0,
+    priority: str = "MEDIUM",
+    color_hex: str = "",
+    description: str = "",
+    is_enabled: int = 1,
+    source_mode: str = "manual",
+    rule_id: str = "",
+) -> Dict[str, Any]:
+    """Validate and upsert a normalized [0.0, 1.0] visual monitoring boundary in SQLite."""
+    from services.protect.boundary_geometry import (
+        DEFAULT_BOUNDARY_COLORS,
+        validate_boundary_geometry,
+    )
+
+    bid = str(boundary_id or "").strip()
+    cid = str(camera_id or "").strip()
+    bname = str(name or "").strip()
+    btype = str(boundary_type or "").strip().upper()
+    if not bid:
+        raise ValueError("boundary_id is required.")
+    if not cid:
+        raise ValueError("camera_id is required.")
+    if not bname:
+        raise ValueError("Boundary name is required.")
+
+    dir_norm = str(direction_mode or ("DWELL" if btype == "DWELL_ZONE" else "BOTH")).strip().upper()
+    dwell_s = float(dwell_threshold_sec or 0.0)
+    cooldown = max(0.0, float(cooldown_sec if cooldown_sec is not None else 5.0))
+    pts = validate_boundary_geometry(
+        btype,
+        geometry,
+        direction_mode=dir_norm,
+        dwell_threshold_sec=dwell_s,
+        require_normalized=True,
+    )
+    classes = [str(c).strip().lower() for c in (target_classes or ["person"]) if str(c).strip()]
+    if not classes:
+        raise ValueError("At least one target object class is required.")
+    prio = str(priority or "MEDIUM").strip().upper()
+    if prio not in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL"):
+        prio = "MEDIUM"
+    c_hex = str(color_hex or DEFAULT_BOUNDARY_COLORS.get(btype, "#38BDF8")).strip()
+    src_mode = str(source_mode or "manual").strip().lower()
+    if src_mode not in ("manual", "editor", "nlp"):
+        src_mode = "manual"
+    enabled_int = 1 if int(is_enabled) else 0
+    now = _now()
+
+    geom_json = json.dumps(pts)
+    cls_json = json.dumps(classes)
+    with get_db_connection() as conn:
+        _ensure_protect_boundaries_table(conn)
+        _ensure_protect_camera_exists(conn, cid)
+        conn.execute(
+            """
+            INSERT INTO protect_boundaries (
+                boundary_id, camera_id, name, description, boundary_type, geometry_json,
+                direction_mode, dwell_threshold_sec, target_classes_json, cooldown_sec,
+                priority, color_hex, is_enabled, source_mode, rule_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(boundary_id) DO UPDATE SET
+                camera_id = excluded.camera_id,
+                name = excluded.name,
+                description = excluded.description,
+                boundary_type = excluded.boundary_type,
+                geometry_json = excluded.geometry_json,
+                direction_mode = excluded.direction_mode,
+                dwell_threshold_sec = excluded.dwell_threshold_sec,
+                target_classes_json = excluded.target_classes_json,
+                cooldown_sec = excluded.cooldown_sec,
+                priority = excluded.priority,
+                color_hex = excluded.color_hex,
+                is_enabled = excluded.is_enabled,
+                source_mode = excluded.source_mode,
+                rule_id = excluded.rule_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                bid, cid, bname, str(description or "").strip(), btype, geom_json,
+                dir_norm, dwell_s, cls_json, cooldown, prio, c_hex, enabled_int,
+                src_mode, str(rule_id or "").strip(), now, now,
+            ),
+        )
+        log_investigator_action(
+            "PROTECT Boundary configured",
+            "ProtectBoundary",
+            bid,
+            f"{btype} '{bname}' ({dir_norm}) on {cid}",
+            conn=conn,
+        )
+        row = conn.execute("SELECT * FROM protect_boundaries WHERE boundary_id = ?", (bid,)).fetchone()
+    return _hydrate_boundary_row(dict(row)) if row else {}
+
+
+def _hydrate_boundary_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(row)
+    try:
+        out["geometry"] = json.loads(out.get("geometry_json") or "[]")
+    except ValueError:
+        out["geometry"] = []
+    try:
+        out["target_classes"] = json.loads(out.get("target_classes_json") or '["person"]')
+    except ValueError:
+        out["target_classes"] = ["person"]
+    return out
+
+
+def get_protect_boundaries(
+    camera_id: Optional[str] = None,
+    boundary_type: Optional[str] = None,
+    enabled_only: bool = False,
+) -> List[Dict[str, Any]]:
+    _ensure_protect_boundaries_table()
+    with get_db_connection() as conn:
+        q = "SELECT * FROM protect_boundaries WHERE 1=1"
+        params: List[Any] = []
+        if camera_id:
+            q += " AND camera_id = ?"
+            params.append(camera_id)
+        if boundary_type:
+            q += " AND boundary_type = ?"
+            params.append(str(boundary_type).strip().upper())
+        if enabled_only:
+            q += " AND is_enabled = 1"
+        q += " ORDER BY created_at DESC, boundary_id ASC"
+        return [_hydrate_boundary_row(dict(r)) for r in conn.execute(q, tuple(params)).fetchall()]
+
+
+def get_protect_boundary_by_id(boundary_id: str) -> Optional[Dict[str, Any]]:
+    _ensure_protect_boundaries_table()
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM protect_boundaries WHERE boundary_id = ?",
+            (str(boundary_id or "").strip(),),
+        ).fetchone()
+    return _hydrate_boundary_row(dict(row)) if row else None
+
+
+def set_protect_boundary_enabled(boundary_id: str, is_enabled: bool) -> Dict[str, Any]:
+    _ensure_protect_boundaries_table()
+    bid = str(boundary_id or "").strip()
+    now = _now()
+    enabled_int = 1 if is_enabled else 0
+    with get_db_connection() as conn:
+        row = conn.execute("SELECT * FROM protect_boundaries WHERE boundary_id = ?", (bid,)).fetchone()
+        if row is None:
+            raise ValueError(f"Boundary '{bid}' not found.")
+        conn.execute(
+            "UPDATE protect_boundaries SET is_enabled = ?, updated_at = ? WHERE boundary_id = ?",
+            (enabled_int, now, bid),
+        )
+        log_investigator_action(
+            "PROTECT Boundary toggled",
+            "ProtectBoundary",
+            bid,
+            f"is_enabled={enabled_int}",
+            conn=conn,
+        )
+        updated = conn.execute("SELECT * FROM protect_boundaries WHERE boundary_id = ?", (bid,)).fetchone()
+    return _hydrate_boundary_row(dict(updated)) if updated else {}
+
+
+def delete_protect_boundary(boundary_id: str) -> bool:
+    _ensure_protect_boundaries_table()
+    bid = str(boundary_id or "").strip()
+    with get_db_connection() as conn:
+        cur = conn.execute("DELETE FROM protect_boundaries WHERE boundary_id = ?", (bid,))
+        if cur.rowcount:
+            log_investigator_action("PROTECT Boundary deleted", "ProtectBoundary", bid, "Deleted boundary", conn=conn)
+            return True
+    return False
 
 
 def save_protect_rule(

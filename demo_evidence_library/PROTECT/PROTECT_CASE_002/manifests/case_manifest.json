@@ -1,0 +1,110 @@
+{
+  "case_id": "PROTECT_CASE_002",
+  "domain": "PROTECT",
+  "generated_utc": "2026-12-06T16:56:23.989465+00:00",
+  "total_bytes": 60132602,
+  "files": [
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_01/Avenue_train_01.avi",
+      "filename": "Avenue_train_01.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 14408870,
+      "sha256": "46830f121861aebe9096c7e9f1ba3f7e771eb41fd5d1af2f405a3da3e677d01b",
+      "source_org": "CUHK Multimedia Lab (Avenue Dataset)",
+      "licence": "Academic / Non-Commercial Research",
+      "source_url": "https://www.cse.cuhk.edu.hk/leojia/projects/detectabnormal/Avenue_Dataset.zip#Avenue Dataset/training_videos/01.avi"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_02/Avenue_test_01.avi",
+      "filename": "Avenue_test_01.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 15842016,
+      "sha256": "d0b954843725d363944d4a934f7d032d4210f6e9d890d43032d04309e591d720",
+      "source_org": "CUHK Multimedia Lab (Avenue Dataset)",
+      "licence": "Academic / Non-Commercial Research",
+      "source_url": "https://www.cse.cuhk.edu.hk/leojia/projects/detectabnormal/Avenue_Dataset.zip#Avenue Dataset/testing_videos/01.avi"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_02/Avenue_test_02.avi",
+      "filename": "Avenue_test_02.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 12105444,
+      "sha256": "a1ebd293079bd0bf59b62c85ef5c7a19853a45fe4e1d46661806a433a88c502c",
+      "source_org": "CUHK Multimedia Lab (Avenue Dataset)",
+      "licence": "Academic / Non-Commercial Research",
+      "source_url": "https://www.cse.cuhk.edu.hk/leojia/projects/detectabnormal/Avenue_Dataset.zip#Avenue Dataset/testing_videos/02.avi"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_02/Avenue_test_03.avi",
+      "filename": "Avenue_test_03.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 8368256,
+      "sha256": "8763ec69e6ae5a2ca205fb4bbf3487e446352bdef9d63ab3b7c1626a7d5d3299",
+      "source_org": "CUHK Multimedia Lab (Avenue Dataset)",
+      "licence": "Academic / Non-Commercial Research",
+      "source_url": "https://www.cse.cuhk.edu.hk/leojia/projects/detectabnormal/Avenue_Dataset.zip#Avenue Dataset/testing_videos/03.avi"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/metadata/Avenue_ground_truth_demo.zip",
+      "filename": "Avenue_ground_truth_demo.zip",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 931269,
+      "sha256": "60fec1728ec8f73a58aad3aeb5729d70a805a47e0b8eb4bf91ab67ef06386d77",
+      "source_org": "CUHK Multimedia Lab (Avenue Dataset)",
+      "licence": "Academic / Non-Commercial Research",
+      "source_url": "https://www.cse.cuhk.edu.hk/leojia/projects/detectabnormal/ground_truth_demo.zip"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/zone_scenarios/Avenue_test_01_DERIVATIVE_TAMPER_blackout_demo.avi",
+      "filename": "Avenue_test_01_DERIVATIVE_TAMPER_blackout_demo.avi",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 8475340,
+      "sha256": "92f2ac4a38ecf8eacaee2b1f6d59004bcf9d52ff70cad8a2741ab761d43b4beb",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_002",
+      "rel_path": "PROTECT/PROTECT_CASE_002/zone_scenarios/PROTECT_CASE_002_zones.json",
+      "filename": "PROTECT_CASE_002_zones.json",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1407,
+      "sha256": "e7d8f33f914ac15b61743e5fe17888168846590e9c23fd3d9656a8abe8551551",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [],
+    "HOME_CASE_002_crops": [],
+    "CRIME_CASE_001_cut": null,
+    "CRIME_CASE_002_cut": null,
+    "PROTECT_CASE_002_blackout": {
+      "blk_start_s": 15.0,
+      "blk_end_s": 20.0,
+      "cached": true
+    }
+  }
+}

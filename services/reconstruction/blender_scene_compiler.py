@@ -8,6 +8,11 @@ hybrid narrative view keep working.
 Caching: a compiled GLB is reused only when both the spec content hash and the compiler
 script hash match (stored in <recon_id>.stats.json), so a changed spec or compiler always
 recompiles. The Blender timeout scales with scene size instead of a fixed 120 s.
+
+Before anything is written or Blender is started, the spec is checked by
+spec_validation.enforce(): a vehicle inside an indoor preset (without a recorded, labelled
+investigator override), a non-person drawn as a human avatar, or an elevated object placed on
+the floor raises SpecValidationError and nothing is compiled.
 """
 
 from __future__ import annotations
@@ -56,10 +61,24 @@ def estimate_timeout(spec: Dict[str, Any], n_stills: int = 0) -> int:
 
 
 def compile_spec(spec: Dict[str, Any], force: bool = False, stills: Optional[List[Dict[str, Any]]] = None,
-                 save_blend: bool = False, still_size=(1280, 720), output_glb: Optional[Path] = None) -> Dict[str, Any]:
-    """Compile a spec. Returns {"glb", "spec", "stats", "stills": [paths], "cached": bool}."""
-    from services.reconstruction.scene_spec import spec_hash
+                 save_blend: bool = False, still_size=(1280, 720), output_glb: Optional[Path] = None,
+                 setting_override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Compile a spec. Returns {"glb", "spec", "stats", "stills": [paths], "cached": bool, "validation"}.
 
+    Raises spec_validation.SpecValidationError (nothing compiled) when the spec fails validation.
+    """
+    from services.reconstruction.scene_spec import spec_hash
+    from services.reconstruction.spec_validation import enforce
+
+    report = enforce(spec, setting_override)
+    spec = dict(spec)
+    if report["override_applied"]:
+        ss = dict(spec.get("scene_setting") or {})
+        ss["override"] = dict(setting_override or ss.get("override") or {})
+        ss["override_label"] = "INVESTIGATOR OVERRIDE (self-declared): layout/setting conflict accepted, not resolved"
+        spec["scene_setting"] = ss
+    spec["validation"] = {"errors": report["errors"], "warnings": report["warnings"],
+                          "override_applied": report["override_applied"], "setting": report["setting"]}
     if not blender_available():
         raise FileNotFoundError(f"Blender executable or compile script missing ({BLENDER_EXE})")
     rid = spec["recon_id"]
@@ -70,7 +89,8 @@ def compile_spec(spec: Dict[str, Any], force: bool = False, stills: Optional[Lis
         try:
             st = json.loads(p["stats"].read_text(encoding="utf-8"))
             if st.get("cache_key") == key:
-                return {"glb": out_glb, "spec": p["spec"], "stats": st, "stills": [], "cached": True}
+                return {"glb": out_glb, "spec": p["spec"], "stats": st, "stills": [], "cached": True,
+                        "validation": spec["validation"]}
         except Exception:
             pass
 
@@ -114,7 +134,7 @@ def compile_spec(spec: Dict[str, Any], force: bool = False, stills: Optional[Lis
                                            f"GLB sha256 {stats['glb_sha256'][:16]}")
     except Exception:
         pass
-    return {"glb": out_glb, "spec": p["spec"], "stats": stats, "cached": False,
+    return {"glb": out_glb, "spec": p["spec"], "stats": stats, "cached": False, "validation": spec["validation"],
             "stills": [s["path"] for s in still_jobs if Path(s["path"]).is_file()]}
 
 
@@ -142,18 +162,24 @@ def compile_reconstruction_to_glb(
     scene_type: str,
     events: List[Dict[str, Any]],
     force: bool = False,
+    setting_override: Optional[Dict[str, Any]] = None,
+    calibration: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Path:
     """Legacy entry point: Event3D list -> spec -> GLB at get_compiled_scene_path(recon_id).
 
     Event movements keep the event's own category (a narrative walk stays HYPOTHETICAL);
-    no door, pick-up or carry animation is synthesised from action names.
+    no door, pick-up or carry animation is synthesised from action names, and narrative
+    interactions are never animated. Raises SpecValidationError for a semantically invalid scene
+    (for example vehicles inside an indoor preset without an override).
     """
     from services.reconstruction.scene_spec import spec_from_events
+    from services.reconstruction.spec_validation import enforce
 
     out_glb = get_compiled_scene_path(recon_id)
+    spec = spec_from_events(events, scene_type=scene_type, setting_override=setting_override, calibration=calibration)
+    enforce(spec, setting_override)          # a cached GLB is never returned for a refused scene
     if out_glb.is_file() and not force:
         return out_glb
-    spec = spec_from_events(events, scene_type=scene_type)
     spec["recon_id"] = recon_id
-    compile_spec(spec, force=True, output_glb=out_glb)
+    compile_spec(spec, force=True, output_glb=out_glb, setting_override=setting_override)
     return out_glb

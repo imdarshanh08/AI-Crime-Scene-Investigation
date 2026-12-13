@@ -29,11 +29,24 @@ import networkx as nx
 import numpy as np
 
 from core.config import FIND_CROPS_DIR, FIND_DIR, FIND_HOME_DIR, FIND_SHOP_DIR, FIND_REF_IMAGES_DIR
-from services.detection.yolo_detector import get_optimal_device, load_model
+from services.detection.yolo_detector import configure_inference, detector_name, get_optimal_device, load_model
+from services.find.embedding_cache import FindDetectionCache, build_cache_key
+from services.find.nlp_query_parser import (
+    classify_target_clause,
+    is_descriptive_nl_query,
+    normalize_query as _nlp_normalize_query,
+    parse_find_query,
+    split_spatial_clauses,
+)
+from services.find.visual_reranker import (
+    compute_osnet_embeddings_batch,
+    propose_attribute_regions,
+    score_candidate,
+)
 from storage.db_manager import (
     create_find_session,
     delete_find_footage,
-    get_find_appearances,
+    get_find_appearances as _db_get_find_appearances,
     get_find_footage,
     get_find_footage_by_id,
     get_find_searches,
@@ -45,11 +58,20 @@ from storage.db_manager import (
     save_find_footage,
 )
 
+_REAL_LOAD_MODEL = load_model
+
 logger = logging.getLogger(__name__)
 FIND_CROPS_DIR.mkdir(parents=True, exist_ok=True)
 FIND_HOME_DIR.mkdir(parents=True, exist_ok=True)
 FIND_SHOP_DIR.mkdir(parents=True, exist_ok=True)
 FIND_REF_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
 
 
 def compute_image_similarity(ref_img: np.ndarray, crop_img: np.ndarray) -> Optional[float]:
@@ -68,6 +90,9 @@ def compute_image_similarity(ref_img: np.ndarray, crop_img: np.ndarray) -> Optio
     except Exception as e:
         logger.debug(f"Histogram comparison unavailable: {e}")
         return None
+
+
+_REAL_COMPUTE_IMAGE_SIMILARITY = compute_image_similarity
 
 
 def save_uploaded_find_video(uploaded_file, environment: str, camera_id: Optional[str] = None) -> Dict[str, Any]:
@@ -331,6 +356,91 @@ class ObjectAppearance:
     match_reason: str = ""
     is_keyframe: bool = True
     keyframe_reason: str = ""
+    detected_description: str = ""
+    matching_attributes: List[str] = field(default_factory=list)
+    spatial_evidence: str = ""
+    attribute_score: Optional[float] = None
+    spatial_score: Optional[float] = None
+    relevance_score: Optional[float] = None
+
+
+def _resolve_nlp_meta_write_path(search_id: str, crops_dir: Optional[Path | str] = None) -> Path:
+    if crops_dir is not None:
+        base = Path(crops_dir)
+    else:
+        from core import config as _cfg
+
+        base = Path(_cfg.FIND_CROPS_DIR)
+    base.mkdir(parents=True, exist_ok=True)
+    safe_sid = "".join(c if c.isalnum() or c in "._-" else "_" for c in str(search_id or "search"))[:96] or "search"
+    return base / f"{safe_sid}_nlp_meta.json"
+
+
+def _save_find_nlp_metadata(
+    search_id: str,
+    payload: Dict[str, Any],
+    *,
+    crops_dir: Optional[Path | str] = None,
+) -> Optional[Path]:
+    try:
+        path = _resolve_nlp_meta_write_path(search_id, crops_dir=crops_dir)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, default=str, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+        return path
+    except Exception as exc:
+        logger.warning("Could not write FIND NLP metadata for %s: %s", search_id, exc)
+        return None
+
+
+def get_find_nlp_metadata(
+    search_id: str,
+    *,
+    crops_dir: Optional[Path | str] = None,
+    output_dir: Optional[Path | str] = None,
+) -> Dict[str, Any]:
+    """Load persisted search-level & per-appearance NLP metadata dynamically."""
+    if not search_id:
+        return {}
+    from core import config as _cfg
+
+    safe_sid = "".join(c if c.isalnum() or c in "._-" else "_" for c in str(search_id or "search"))[:96] or "search"
+    candidates: List[Path] = []
+    if crops_dir is not None:
+        candidates.append(Path(crops_dir) / f"{safe_sid}_nlp_meta.json")
+    if output_dir is not None:
+        candidates.append(Path(output_dir) / "find_crops" / f"{safe_sid}_nlp_meta.json")
+    candidates.append(Path(_cfg.OUTPUT_DIR) / "find_crops" / f"{safe_sid}_nlp_meta.json")
+    candidates.append(Path(_cfg.FIND_CROPS_DIR) / f"{safe_sid}_nlp_meta.json")
+
+    for p in candidates:
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8"))
+            except Exception as exc:
+                logger.debug("Unreadable FIND NLP metadata %s: %s", p, exc)
+                return {}
+    return {}
+
+
+def get_find_appearances(
+    search_id: str,
+    output_dir: Optional[Path | str] = None,
+    crops_dir: Optional[Path | str] = None,
+) -> List[Dict[str, Any]]:
+    """Retrieve stored appearances enriched with persisted NLP/reranker metadata."""
+    rows = _db_get_find_appearances(search_id, output_dir=output_dir)
+    nlp_meta = get_find_nlp_metadata(search_id, crops_dir=crops_dir, output_dir=output_dir)
+    app_meta = nlp_meta.get("appearances_nlp") or {}
+    for d in rows:
+        ext = app_meta.get(d["appearance_id"], {})
+        d["detected_description"] = ext.get("detected_description") or d.get("object_class", "")
+        d["matching_attributes"] = ext.get("matching_attributes", [])
+        d["spatial_evidence"] = ext.get("spatial_evidence", "")
+        d["attribute_score"] = ext.get("attribute_score")
+        d["spatial_score"] = ext.get("spatial_score")
+        d["relevance_score"] = ext.get("relevance_score")
+    return rows
 
 
 DEFAULT_KEYFRAME_INTERVAL_FRAMES = 150
@@ -363,8 +473,7 @@ def _build_crop_filename(
 
 def _normalize_query(query: str) -> str:
     """Lowercase, strip punctuation (preserving hyphens), and collapse whitespace."""
-    cleaned = re.sub(r"[^\w\s-]", " ", (query or "").lower())
-    return re.sub(r"\s+", " ", cleaned).strip()
+    return _nlp_normalize_query(query)
 
 
 def _query_contains_term(normalized_query: str, term: str) -> bool:
@@ -483,13 +592,15 @@ def suggest_query_class(query: str) -> Optional[str]:
 def classify_query_mapping(query: str, allow_proxy: bool = False) -> Tuple[List[str], str, str]:
     """Return (target_classes, mapping_kind ['EXACT'|'PROXY'|'UNSUPPORTED_CLASS'], mapping_note)."""
     norm_q = _normalize_query(query)
+    target_clause, rels, _clues = split_spatial_clauses(norm_q)
+    check_q = target_clause if (rels or target_clause) else norm_q
     terms = _all_query_terms()
-    hits = _head_hits(norm_q, terms)
-    if not hits:                                           # plural or spacing forms: "backpacks", "back-pack"
-        singular_q = " ".join(_singular(t) for t in norm_q.split())
+    hits = _head_hits(check_q, terms) if check_q else []
+    if not hits and check_q:                               # plural or spacing forms: "backpacks", "back-pack"
+        singular_q = " ".join(_singular(t) for t in check_q.split())
         hits = _head_hits(singular_q, terms)
-    if not hits:
-        compact_q = norm_q.replace(" ", "").replace("-", "")
+    if not hits and check_q:
+        compact_q = check_q.replace(" ", "").replace("-", "")
         hits = [(t, c) for t, c in terms.items() if compact_q and t.replace(" ", "").replace("-", "") == compact_q]
 
     exact_hits = sorted({c for _, classes in hits for c in classes if c in VALIDATED_COCO_CLASSES})
@@ -501,10 +612,10 @@ def classify_query_mapping(query: str, allow_proxy: bool = False) -> Tuple[List[
                      + ", ".join(f"'{t}' -> {QUERY_VARIANTS[t]}" for t in normalised) + ".")
         return exact_hits, "EXACT", note
 
-    if allow_proxy:
+    if allow_proxy and check_q:
         proxy_hits = set()
         for keyword, mapped_classes in PROXY_QUERY_MAPPINGS.items():
-            if _query_contains_term(norm_q, keyword):
+            if _query_contains_term(check_q, keyword):
                 proxy_hits.update(c for c in mapped_classes if c in VALIDATED_COCO_CLASSES)
         if proxy_hits:
             combined = sorted(proxy_hits)
@@ -515,17 +626,17 @@ def classify_query_mapping(query: str, allow_proxy: bool = False) -> Tuple[List[
                 f"({', '.join(combined)}). Proxy matches do NOT prove the queried object was seen.",
             )
 
-    note = f"Unsupported object class: '{query}'. The current YOLOv8n COCO detector cannot directly detect '{query}'."
-    modifiers = sorted({t for t in terms for _ in _term_spans(norm_q, t)})
+    note = f"Unsupported object class: '{query}'. The current {_detector_label()} COCO detector cannot directly detect '{query}'."
+    modifiers = sorted({t for t in terms for _ in _term_spans(check_q, t)}) if check_q else []
     if modifiers:
         note += (f" ('{', '.join(modifiers)}' only describes the object here, so it was not searched on its own.)")
-    suggestion = suggest_query_class(query)
+    suggestion = suggest_query_class(check_q or query)
     if suggestion:
         note += f" Did you mean '{suggestion}'?"
     return [], CANDIDATE_UNSUPPORTED_CLASS, note
 
 
-def describe_query(query: str, allow_proxy: bool = False) -> Dict[str, Any]:
+def describe_query(query: str, allow_proxy: bool = False, allow_open_vocab: bool = False) -> Dict[str, Any]:
     """How FIND will read ``query``, for showing BEFORE a search runs (Stage H query preview).
 
     Wraps ``classify_query_mapping`` (the same function the search uses, so preview and search cannot
@@ -534,24 +645,36 @@ def describe_query(query: str, allow_proxy: bool = False) -> Dict[str, Any]:
     spelling suggestion (never searched automatically) and the opt-in proxy classes available.
     """
     norm_q = _normalize_query(query)
+    target_clause, rels, _clues = split_spatial_clauses(norm_q)
+    check_q = target_clause if (rels or target_clause) else norm_q
     classes, kind, note = classify_query_mapping(query, allow_proxy=allow_proxy)
-    singular_q = " ".join(_singular(t) for t in norm_q.split())
+    parsed = parse_find_query(query, allow_proxy=allow_proxy, allow_open_vocab=allow_open_vocab)
+    if kind == CANDIDATE_UNSUPPORTED_CLASS and parsed.get("search_mode") == "open_vocab_attribute":
+        kind = CANDIDATE_VISUAL_CANDIDATE
+        note = parsed.get("mapping_note", note)
+
+    singular_q = " ".join(_singular(t) for t in check_q.split()) if check_q else ""
     terms = _all_query_terms()
     searched_terms = [o for o in terms if any(c in classes for c in terms[o])
-                      and (_term_spans(norm_q, o) or _term_spans(singular_q, o))]
+                      and (_term_spans(check_q, o) or _term_spans(singular_q, o))] if check_q else []
     normalised = [{"typed": v, "searched_as": QUERY_VARIANTS[v]} for v in searched_terms if v in QUERY_VARIANTS
                   and not any(o != v and _term_spans(o, v) for o in searched_terms)]   # "teddy" in "teddy bear"
     # Object words present but not searched ("car" in "car keys"); words inside a searched phrase
     # ("bear" in "teddy bear") are part of that name, not modifiers.
-    modifiers = sorted(t for t in terms if _term_spans(norm_q, t) and not any(c in classes for c in terms[t])
-                       and not any(o != t and _term_spans(o, t) for o in searched_terms))
-    suggestion = suggest_query_class(query) if kind == CANDIDATE_UNSUPPORTED_CLASS else None
-    proxies = get_proxy_suggestions(query) if kind == CANDIDATE_UNSUPPORTED_CLASS else []
+    modifiers = sorted(t for t in terms if _term_spans(check_q, t) and not any(c in classes for c in terms[t])
+                       and not any(o != t and _term_spans(o, t) for o in searched_terms)) if check_q else []
+    suggestion = suggest_query_class(check_q or query) if kind == CANDIDATE_UNSUPPORTED_CLASS else None
+    proxies = get_proxy_suggestions(check_q or query) if kind == CANDIDATE_UNSUPPORTED_CLASS else []
     return {
         "query": query, "normalised_query": norm_q, "classes": list(classes), "kind": kind, "note": note,
-        "searchable": bool(classes), "normalised": normalised, "modifiers": modifiers,
+        "searchable": bool(classes) or parsed.get("search_mode") == "open_vocab_attribute",
+        "normalised": normalised, "modifiers": modifiers,
         "suggestion": suggestion, "proxy_classes_available": proxies, "proxy_mode": kind == "PROXY",
-        "detector": "YOLOv8n (COCO, 80 classes)",
+        "open_vocab_mode": parsed.get("search_mode") == "open_vocab_attribute",
+        "anchor_classes": list(parsed.get("anchor_classes") or []),
+        "attribute_proposal_classes": list(parsed.get("attribute_proposal_classes") or []),
+        "parsed_query": parsed,
+        "detector": f"{_detector_label()} (COCO, 80 classes)",
     }
 
 
@@ -673,6 +796,11 @@ def search_object_in_video(
     max_keyframes_per_segment: int = DEFAULT_MAX_KEYFRAMES_PER_SEGMENT,
     motion_gating: bool = False,
     tracker: str = "bytetrack",
+    allow_open_vocab: bool = False,
+    search_mode: str = "auto",
+    enable_nlp_rerank: bool = True,
+    use_cache: Optional[bool] = None,
+    use_osnet_ref: Optional[bool] = None,
     _captured_output_dir: Optional[Path] = None,
     _captured_crops_dir: Optional[Path] = None,
     _search_id_override: Optional[str] = None,
@@ -759,14 +887,43 @@ def search_object_in_video(
 
         resolved_out_dir = Path(_cfg.OUTPUT_DIR)
     crops_dir = Path(_captured_crops_dir) if _captured_crops_dir is not None else (resolved_out_dir / "find_crops")
-    target_classes, mapping_kind, mapping_note = classify_query_mapping(search_query, allow_proxy=allow_proxy)
+    eff_allow_proxy = bool(allow_proxy or search_mode == "proxy")
+    eff_allow_open_vocab = bool(allow_open_vocab or search_mode == "open_vocab_attribute")
+    parsed_query = parse_find_query(
+        search_query,
+        allow_proxy=eff_allow_proxy,
+        allow_open_vocab=eff_allow_open_vocab,
+    )
+    eff_search_mode = parsed_query.get("search_mode", "unsupported")
+    if eff_search_mode in ("exact", "proxy"):
+        target_classes, mapping_kind, mapping_note = classify_query_mapping(search_query, allow_proxy=eff_allow_proxy)
+    elif eff_search_mode == "open_vocab_attribute":
+        target_classes = []
+        mapping_kind = CANDIDATE_VISUAL_CANDIDATE
+        mapping_note = parsed_query.get("mapping_note", "")
+    else:
+        target_classes, mapping_kind, mapping_note = classify_query_mapping(search_query, allow_proxy=eff_allow_proxy)
     suggested_proxies = get_proxy_suggestions(search_query)
 
-    if mapping_kind == CANDIDATE_UNSUPPORTED_CLASS or not target_classes:
+    if eff_search_mode in ("unsupported", "empty") or (
+        eff_search_mode != "open_vocab_attribute" and (mapping_kind == CANDIDATE_UNSUPPORTED_CLASS or not target_classes)
+    ):
         final_recording_name = meta.get("filename") or vid_p.name
         unsupported_msg = (
             f"Unsupported object class: '{search_query}'. "
-            "The current YOLOv8n COCO detector cannot directly detect this object, so no substitute detection was run."
+            f"The current {_detector_label()} COCO detector cannot directly detect this object, so no substitute detection was run."
+        )
+        _save_find_nlp_metadata(
+            search_id,
+            {
+                "search_id": search_id,
+                "search_mode": eff_search_mode,
+                "parsed_query": parsed_query,
+                "attribute_matches_summary": {},
+                "rerank_summary": {"reranked": False, "reason": "unsupported_query"},
+                "appearances_nlp": {},
+            },
+            crops_dir=crops_dir,
         )
         record_find_search(
             search_id=search_id,
@@ -811,6 +968,7 @@ def search_object_in_video(
             "first_seen_sec": None,
             "last_seen_sec": None,
             "appearances": [],
+            "ranked_appearances": [],
             "found": False,
             "status_message": unsupported_msg,
             "start_sec": 0.0,
@@ -830,6 +988,11 @@ def search_object_in_video(
             "reference_image_used": bool(reference_image_path),
             "reference_image_path": reference_image_path,
             "latest_appearance": None,
+            "parsed_query": parsed_query,
+            "attribute_matches_summary": {},
+            "rerank_summary": {"reranked": False, "reason": "unsupported_query"},
+            "search_mode": eff_search_mode,
+            "cache_hit": False,
         }
 
     if cancel_check and cancel_check():
@@ -951,9 +1114,44 @@ def search_object_in_video(
         except Exception:
             pass
 
-    model = load_model(fresh=True)
-    device, device_desc = get_optimal_device()
     sample_stride = max(1, int(sample_every_n_frames))
+    wanted_targets = {c.lower() for c in target_classes}
+    wanted_anchors = {c.lower() for c in (parsed_query.get("anchor_classes") or [])}
+    wanted_proposals = (
+        {c.lower() for c in (parsed_query.get("attribute_proposal_classes") or [])}
+        if eff_search_mode == "open_vocab_attribute"
+        else set()
+    )
+    is_open_vocab = (eff_search_mode == "open_vocab_attribute")
+    use_nl_scoring = bool(enable_nlp_rerank and (parsed_query.get("is_descriptive_nl") or is_open_vocab))
+
+    cache_enabled = (use_cache is True) or (use_cache is None and load_model is _REAL_LOAD_MODEL)
+    cache_obj = FindDetectionCache(resolved_out_dir) if cache_enabled else None
+    cache_key = (
+        build_cache_key(
+            vid_p,
+            sample_every_n_frames=sample_stride,
+            min_confidence=min_confidence,
+            tracker=tracker,
+            model_id=detector_name(),
+            track_continuous=track_continuous,
+            motion_gating=motion_gating,
+            max_frames=max_frames,
+        )
+        if cache_obj is not None
+        else None
+    )
+    cached_entry = cache_obj.get(cache_key) if (cache_obj is not None and cache_key is not None) else None
+    cache_hit = cached_entry is not None
+    cached_frames_map: Dict[str, List[Dict[str, Any]]] = cached_entry.get("frames", {}) if cache_hit else {}
+    frames_to_cache: Dict[str, List[Dict[str, Any]]] = {}
+
+    if cache_hit:
+        model = None
+        device, device_desc = ("cpu", f"Cache hit ({cached_entry.get('device_used', 'cached')})")
+    else:
+        model = load_model(fresh=True)
+        device, device_desc = get_optimal_device()
 
     appearances: List[ObjectAppearance] = []
     frame_idx = 0
@@ -981,33 +1179,88 @@ def search_object_in_video(
                 analysis_status = "PARTIAL_BOUNDED"
                 break
 
-            ret, frame = cap.read()
-            if not ret:
-                if total_frames > 0 and frame_idx < total_frames - 1 and analysis_status == "COMPLETED":
-                    analysis_status = "INCOMPLETE"
-                break
-
-            if cancel_check and cancel_check():
-                analysis_status = "CANCELLED"
-                break
-
             is_sampled_frame = (frame_idx % sample_stride == 0)
-            if not track_continuous and not is_sampled_frame:
-                frame_idx += 1
-                frames_skipped += 1
-                continue
 
-            if motion_gate is not None and motion_gate.unchanged(frame, frame_idx / fps):
-                frame_idx += 1
-                frames_skipped += 1
-                continue
+            if cache_hit:
+                if not is_sampled_frame or (motion_gating and str(frame_idx) not in cached_frames_map):
+                    if not cap.grab():
+                        if total_frames > 0 and frame_idx < total_frames - 1 and analysis_status == "COMPLETED":
+                            analysis_status = "INCOMPLETE"
+                        break
+                    frame_idx += 1
+                    frames_skipped += 1
+                    continue
 
-            # Run YOLO with ByteTrack on this frame (continuous if track_continuous=True)
-            results = model.track(frame, persist=True, device=device, verbose=False, tracker=f"{tracker}.yaml")
-            if not is_sampled_frame:
-                frame_idx += 1
-                frames_skipped += 1
-                continue
+                raw_dets = cached_frames_map.get(str(frame_idx), [])
+                need_decode = is_open_vocab or any(
+                    str(d.get("cls_name", "")).lower() in wanted_targets for d in raw_dets
+                )
+                if need_decode:
+                    ret, frame = cap.read()
+                else:
+                    ret = cap.grab()
+                    frame = None
+                if not ret:
+                    if total_frames > 0 and frame_idx < total_frames - 1 and analysis_status == "COMPLETED":
+                        analysis_status = "INCOMPLETE"
+                    break
+                if cancel_check and cancel_check():
+                    analysis_status = "CANCELLED"
+                    break
+            else:
+                ret, frame = cap.read()
+                if not ret:
+                    if total_frames > 0 and frame_idx < total_frames - 1 and analysis_status == "COMPLETED":
+                        analysis_status = "INCOMPLETE"
+                    break
+
+                if cancel_check and cancel_check():
+                    analysis_status = "CANCELLED"
+                    break
+
+                if not track_continuous and not is_sampled_frame:
+                    frame_idx += 1
+                    frames_skipped += 1
+                    continue
+
+                if motion_gate is not None and motion_gate.unchanged(frame, frame_idx / fps):
+                    frame_idx += 1
+                    frames_skipped += 1
+                    continue
+
+                # Run YOLO with ByteTrack on this frame (continuous if track_continuous=True)
+                configure_inference(model, device)
+                results = model.track(frame, persist=True, device=device, verbose=False, tracker=f"{tracker}.yaml")
+                if not is_sampled_frame:
+                    frame_idx += 1
+                    frames_skipped += 1
+                    continue
+
+                raw_dets = []
+                if results and results[0].boxes is not None:
+                    boxes = results[0].boxes
+                    h_frame, w_frame = frame.shape[:2]
+                    for idx in range(len(boxes)):
+                        cls_id = int(boxes.cls[idx].item())
+                        cls_name = model.names.get(cls_id, "unknown")
+                        det_conf = float(boxes.conf[idx].item())
+                        if det_conf < min_confidence:
+                            continue
+                        xyxy = boxes.xyxy[idx].tolist()
+                        x1, y1, x2, y2 = [int(v) for v in xyxy]
+                        x1, y1 = max(0, x1), max(0, y1)
+                        x2, y2 = min(w_frame, x2), min(h_frame, y2)
+                        track_id = "Untracked"
+                        if boxes.id is not None and boxes.id[idx] is not None:
+                            track_id = f"TRK-{int(boxes.id[idx].item())}"
+                        raw_dets.append({
+                            "cls_name": cls_name,
+                            "det_conf": round(det_conf, 4),
+                            "bbox": [x1, y1, x2, y2],
+                            "track_id": track_id,
+                        })
+                if cache_obj is not None:
+                    frames_to_cache[str(frame_idx)] = raw_dets
 
             frames_analyzed += 1
             ts_sec = round(frame_idx / fps, 2)
@@ -1022,37 +1275,80 @@ def search_object_in_video(
                 except Exception:
                     pass
 
-            if results and results[0].boxes is not None:
-                boxes = results[0].boxes
-                frame_candidates: List[Tuple[float, str, List[int], str]] = []
-                for idx in range(len(boxes)):
-                    cls_id = int(boxes.cls[idx].item())
-                    cls_name = model.names.get(cls_id, "unknown")
-                    det_conf = float(boxes.conf[idx].item())
+            if frame is not None and (raw_dets or is_open_vocab):
+                anchor_dets: List[Dict[str, Any]] = [
+                    {
+                        "class": d["cls_name"],
+                        "conf": float(d["det_conf"]),
+                        "bbox": list(d["bbox"]),
+                        "track_id": d["track_id"],
+                    }
+                    for d in raw_dets
+                    if str(d.get("cls_name", "")).lower() in wanted_anchors
+                ]
 
-                    if det_conf < min_confidence:
+                frame_candidates: List[Tuple[float, str, List[int], str, bool]] = []
+                wanted_set = wanted_proposals if is_open_vocab else wanted_targets
+                for d in raw_dets:
+                    cls_name = str(d["cls_name"])
+                    if cls_name.lower() not in wanted_set:
                         continue
-                    if cls_name.lower() not in target_classes:
-                        continue
-
-                    xyxy = boxes.xyxy[idx].tolist()
-                    x1, y1, x2, y2 = [int(v) for v in xyxy]
-                    h_frame, w_frame = frame.shape[:2]
-                    x1, y1 = max(0, x1), max(0, y1)
-                    x2, y2 = min(w_frame, x2), min(h_frame, y2)
-
-                    track_id = "Untracked"
-                    if boxes.id is not None and boxes.id[idx] is not None:
-                        track_id = f"TRK-{int(boxes.id[idx].item())}"
-                    frame_candidates.append((det_conf, cls_name, [x1, y1, x2, y2], track_id))
+                    frame_candidates.append((float(d["det_conf"]), cls_name, list(d["bbox"]), str(d["track_id"]), False))
 
                 # Deduplicate overlapping boxes of the same class on the same frame
                 frame_candidates.sort(key=lambda c: -c[0])
-                kept_boxes: List[Tuple[str, List[int]]] = []
-                for det_idx, (det_conf, cls_name, bbox, track_id) in enumerate(frame_candidates):
-                    if any(kc == cls_name and _bbox_iou(kb, bbox) > 0.80 for kc, kb in kept_boxes):
+                kept_candidates: List[Tuple[float, str, List[int], str, bool]] = []
+                for det_conf, cls_name, bbox, track_id, is_prop in frame_candidates:
+                    if any(kc == cls_name and _bbox_iou(kb, bbox) > 0.80 for _, kc, kb, _, _ in kept_candidates):
                         continue
-                    kept_boxes.append((cls_name, bbox))
+                    kept_candidates.append((det_conf, cls_name, bbox, track_id, is_prop))
+
+                # Add attribute/spatial-guided region proposals in open-vocab mode
+                if is_open_vocab:
+                    proposals = propose_attribute_regions(frame, parsed_query, anchor_dets)
+                    for prop in proposals:
+                        pb = prop["bbox"]
+                        if any(_bbox_iou(kb, pb) > 0.55 for _, _, kb, _, _ in kept_candidates):
+                            continue
+                        kept_candidates.append((
+                            float(prop["proposal_score"]),
+                            str(prop["object_class"]),
+                            list(pb),
+                            "Untracked",
+                            True,
+                        ))
+
+                for det_idx, (det_conf, cls_name, bbox, track_id, is_prop) in enumerate(kept_candidates):
+                    x1, y1, x2, y2 = bbox
+                    crop = frame[y1:y2, x1:x2]
+
+                    # Reference-image similarity kept strictly separate from detector confidence
+                    sim_score: Optional[float] = None
+                    sim_method = ""
+                    if ref_img is not None and crop.size > 0:
+                        raw_sim = compute_image_similarity(ref_img, crop)
+                        if raw_sim is not None:
+                            sim_score = round(float(raw_sim), 3)
+                            sim_method = "HSV color histogram correlation (cv2.HISTCMP_CORREL)"
+
+                    score_info: Optional[Dict[str, Any]] = None
+                    if use_nl_scoring and crop.size > 0:
+                        score_info = score_candidate(
+                            frame,
+                            bbox,
+                            det_class=cls_name,
+                            det_conf=det_conf,
+                            parsed_query=parsed_query,
+                            anchor_dets=anchor_dets,
+                            sim_score=sim_score,
+                            is_region_proposal=is_prop,
+                        )
+                        # Enforce attribute/spatial consistency gates for open-vocab candidates
+                        if is_open_vocab and not is_prop:
+                            if parsed_query.get("colors") and (score_info["color_score"] is None or score_info["color_score"] < 0.30):
+                                continue
+                            if wanted_anchors and (score_info["spatial_score"] is None or score_info["spatial_score"] < 0.25):
+                                continue
 
                     # Track segment continuity tracking (computed BEFORE crop naming & keyframe decision)
                     if track_id != "Untracked":
@@ -1068,8 +1364,6 @@ def search_object_in_video(
                     else:
                         track_segment_id = "Untracked"
 
-                    x1, y1, x2, y2 = bbox
-                    crop = frame[y1:y2, x1:x2]
                     crop_filename = _build_crop_filename(
                         search_id=search_id,
                         footage_id=target_footage_id,
@@ -1155,27 +1449,32 @@ def search_object_in_video(
                             })
                             seg_st["pending_last"] = (len(appearances), crop.copy(), candidate_crop_path)
 
-                    # Reference-image similarity kept strictly separate from detector confidence
-                    sim_score: Optional[float] = None
-                    sim_method = ""
-                    if ref_img is not None and crop.size > 0:
-                        raw_sim = compute_image_similarity(ref_img, crop)
-                        if raw_sim is not None:
-                            sim_score = round(float(raw_sim), 3)
-                            sim_method = "HSV color histogram correlation (cv2.HISTCMP_CORREL)"
-
                     # Honest candidate classification
                     limitations: List[str] = []
                     if not track_continuous and sample_stride > 1:
                         limitations.append(f"Sampled every {sample_stride} frames; tracker continuity is discontinuous across skipped frames.")
                     if (x2 - x1) < 32 or (y2 - y1) < 32:
                         limitations.append("Small bounding box (<32px); reduced visual reliability.")
-                    if det_conf < 0.40:
+                    if det_conf < 0.40 and not is_prop:
                         limitations.append(f"Low detector confidence ({det_conf:.0%}).")
                     if sim_method:
                         limitations.append("Reference similarity uses HSV color histogram only, not semantic recognition.")
+                    if score_info and score_info.get("extra_limitations"):
+                        limitations.extend(score_info["extra_limitations"])
 
-                    if mapping_kind == "PROXY":
+                    rel_score = score_info["relevance_score"] if score_info else round(det_conf, 3)
+
+                    if is_open_vocab:
+                        limitations.insert(
+                            0,
+                            "Open-vocabulary attribute/spatial candidate (ESTIMATED heuristic match, not a verified COCO class detection).",
+                        )
+                        cand_type = CANDIDATE_VISUAL_CANDIDATE if rel_score >= 0.40 else CANDIDATE_UNCERTAIN
+                        reason = (
+                            f"Open-vocab visual candidate '{cls_name}' for '{search_query}' "
+                            f"(relevance {rel_score:.0%}; {score_info['spatial_evidence'] if score_info else 'visual cues'})."
+                        )
+                    elif mapping_kind == "PROXY":
                         limitations.insert(0, mapping_note)
                         cand_type = CANDIDATE_UNCERTAIN if det_conf < 0.40 else CANDIDATE_PROXY_CLASS
                         reason = f"Proxy COCO class '{cls_name}' matched for query '{search_query}' (detector {det_conf:.0%})."
@@ -1215,6 +1514,12 @@ def search_object_in_video(
                             match_reason=reason,
                             is_keyframe=is_keyframe,
                             keyframe_reason=kf_reason,
+                            detected_description=score_info["detected_description"] if score_info else cls_name,
+                            matching_attributes=score_info["matching_attributes"] if score_info else [],
+                            spatial_evidence=score_info["spatial_evidence"] if score_info else "",
+                            attribute_score=score_info["attribute_score"] if score_info else None,
+                            spatial_score=score_info["spatial_score"] if score_info else None,
+                            relevance_score=rel_score,
                         )
                     )
 
@@ -1227,21 +1532,40 @@ def search_object_in_video(
                     pass
             frame_idx += 1
     except Exception as exc:
+        from services import gpu_coordinator
+
         logger.error(f"Search interrupted by exception: {exc}")
+        if gpu_coordinator.is_cuda_oom(exc):
+            raise
         analysis_status = "INTERRUPTED"
     finally:
         cap.release()
         try:
-            del model
+            if model is not None:
+                del model
         except Exception:
             pass
-        if torch.cuda.is_available():
-            try:
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
+        from services import gpu_coordinator
+
+        gpu_coordinator.release_cached_memory()
 
     analyzed_duration_sec = round(frame_idx / fps, 2) if fps > 0 else 0.0
+
+    # Save frame detection cache on completed non-hit runs
+    if cache_obj is not None and cache_key is not None and not cache_hit and analysis_status == "COMPLETED":
+        try:
+            cache_obj.put(
+                cache_key,
+                {
+                    "version": 1,
+                    "fps": fps,
+                    "total_frames": total_frames,
+                    "device_used": device_desc,
+                    "frames": frames_to_cache,
+                },
+            )
+        except Exception as exc:
+            logger.debug("Could not persist FIND detection cache: %s", exc)
 
     if _stage_callback:
         try:
@@ -1268,23 +1592,53 @@ def search_object_in_video(
             a.crop_path = ""
             a.is_keyframe = False
 
+    # Post-scan OSNet 512-d reference similarity (strictly after YOLO release & cache clear)
+    run_osnet = (use_osnet_ref is True) or (
+        use_osnet_ref is None and compute_image_similarity is _REAL_COMPUTE_IMAGE_SIMILARITY
+    )
+    osnet_used = False
+    if run_osnet and ref_img is not None and appearances:
+        crop_indices: List[int] = []
+        crop_imgs: List[np.ndarray] = [ref_img]
+        for idx_a, a in enumerate(appearances):
+            if a.crop_path and Path(a.crop_path).is_file():
+                im = cv2.imread(a.crop_path)
+                if im is not None and im.size > 0:
+                    crop_indices.append(idx_a)
+                    crop_imgs.append(im)
+        if len(crop_imgs) > 1:
+            embs = compute_osnet_embeddings_batch(crop_imgs)
+            if embs is not None and len(embs) == len(crop_imgs):
+                osnet_used = True
+                ref_emb = embs[0]
+                for pos, idx_a in enumerate(crop_indices):
+                    a = appearances[idx_a]
+                    osnet_sim = float(max(0.0, min(1.0, float(np.dot(ref_emb, embs[pos + 1])))))
+                    hsv_sim = float(a.similarity_score) if a.similarity_score is not None else 0.0
+                    a.similarity_score = round(0.45 * hsv_sim + 0.55 * osnet_sim, 3)
+                    a.similarity_method = "HSV histogram + OSNet-x1.0 embedding (post-scan)"
+                    if a.relevance_score is not None:
+                        a.relevance_score = round(min(1.0, 0.70 * a.relevance_score + 0.30 * a.similarity_score), 3)
+
     keyframes_saved = sum(1 for a in appearances if a.crop_path)
     crops_skipped = len(appearances) - keyframes_saved
 
-    # Determine first and last appearances and overall candidate category
-    first_seen = appearances[0].timestamp_sec if appearances else None
-    last_seen = appearances[-1].timestamp_sec if appearances else None
+    # Determine true chronological first/last appearances and overall candidate category
+    first_seen = min((a.timestamp_sec for a in appearances), default=None)
+    last_seen = max((a.timestamp_sec for a in appearances), default=None)
     cand_counts: Dict[str, int] = {}
     for a in appearances:
         cand_counts[a.candidate_type] = cand_counts.get(a.candidate_type, 0) + 1
 
+    latest_chronological: Optional[ObjectAppearance] = None
     if appearances:
-        appearances[-1].is_last_appearance = True
+        latest_chronological = max(appearances, key=lambda a: (a.timestamp_sec, a.frame_idx))
+        latest_chronological.is_last_appearance = True
         if cand_counts.get(CANDIDATE_VISUAL_CANDIDATE):
             overall_cand = CANDIDATE_VISUAL_CANDIDATE
             status_message = (
                 f"Found {len(appearances)} candidate sighting(s) for '{search_query}' "
-                f"(exact class + HSV visual similarity; requires human review)."
+                f"(visual/attribute candidate; requires human review)."
             )
         elif cand_counts.get(CANDIDATE_EXACT_CLASS):
             overall_cand = CANDIDATE_EXACT_CLASS
@@ -1364,13 +1718,60 @@ def search_object_in_video(
         f"Footage ID: '{target_footage_id}', Recording Name: '{final_recording_name}', Duration: {total_duration_sec:.2f}s"
     )
 
-    app_dicts = []
-    for a in appearances:
+    def _app_to_dict(a: ObjectAppearance) -> Dict[str, Any]:
         d = asdict(a)
         d["bbox_json"] = json.dumps(d.pop("bbox"))
-        app_dicts.append(d)
+        return d
 
-    record_find_appearances(app_dicts, output_dir=resolved_out_dir)
+    chronological_dicts = [_app_to_dict(a) for a in appearances]
+    ranked_dicts = sorted(
+        chronological_dicts,
+        key=lambda d: (
+            -(d.get("relevance_score") if d.get("relevance_score") is not None else d.get("detector_confidence", 0.0)),
+            -float(d.get("detector_confidence", 0.0)),
+            float(d.get("timestamp_sec", 0.0)),
+        ),
+    )
+    output_appearances = ranked_dicts if (use_nl_scoring or is_open_vocab) else chronological_dicts
+
+    attribute_matches_summary = {
+        "total_candidates": len(appearances),
+        "with_attribute_match": sum(1 for a in appearances if (a.attribute_score or 0.0) >= 0.45),
+        "with_spatial_match": sum(1 for a in appearances if (a.spatial_score or 0.0) >= 0.45),
+        "top_relevance_score": ranked_dicts[0].get("relevance_score") if ranked_dicts else None,
+    }
+    rerank_summary = {
+        "reranked": bool(use_nl_scoring or is_open_vocab or osnet_used),
+        "search_mode": eff_search_mode,
+        "cache_hit": cache_hit,
+        "osnet_used": osnet_used,
+        "anchor_classes": list(parsed_query.get("anchor_classes") or []),
+    }
+
+    _save_find_nlp_metadata(
+        search_id,
+        {
+            "search_id": search_id,
+            "search_mode": eff_search_mode,
+            "parsed_query": parsed_query,
+            "attribute_matches_summary": attribute_matches_summary,
+            "rerank_summary": rerank_summary,
+            "appearances_nlp": {
+                d["appearance_id"]: {
+                    "detected_description": d.get("detected_description", ""),
+                    "matching_attributes": d.get("matching_attributes", []),
+                    "spatial_evidence": d.get("spatial_evidence", ""),
+                    "attribute_score": d.get("attribute_score"),
+                    "spatial_score": d.get("spatial_score"),
+                    "relevance_score": d.get("relevance_score"),
+                }
+                for d in chronological_dicts
+            },
+        },
+        crops_dir=crops_dir,
+    )
+
+    record_find_appearances(chronological_dicts, output_dir=resolved_out_dir)
 
     log_investigator_action(
         action="FIND_OBJECT_SEARCH_CANCELLED" if analysis_status == "CANCELLED" else "FIND_OBJECT_SEARCH_COMPLETED",
@@ -1378,6 +1779,8 @@ def search_object_in_video(
         entity_id=search_id,
         details=f"Query '{search_query}' in {environment}: {len(appearances)} candidates ({overall_cand}). {status_message}",
     )
+
+    latest_dict = _app_to_dict(latest_chronological) if latest_chronological is not None else None
 
     return {
         "search_id": search_id,
@@ -1391,7 +1794,8 @@ def search_object_in_video(
         "total_appearances": len(appearances),
         "first_seen_sec": first_seen,
         "last_seen_sec": last_seen,
-        "appearances": app_dicts,
+        "appearances": output_appearances,
+        "ranked_appearances": ranked_dicts,
         "found": len(appearances) > 0 and analysis_status != "CANCELLED",
         "status_message": status_message,
         "start_sec": 0.0,
@@ -1412,10 +1816,15 @@ def search_object_in_video(
         "file_path": str(vid_p),
         "reference_image_used": bool(ref_img is not None),
         "reference_image_path": reference_image_path,
-        "latest_appearance": app_dicts[-1] if app_dicts else None,
+        "latest_appearance": latest_dict,
         "keyframes_saved": keyframes_saved,
         "crops_skipped": crops_skipped,
         "track_segment_summaries": list(segment_summaries.values()),
+        "parsed_query": parsed_query,
+        "attribute_matches_summary": attribute_matches_summary,
+        "rerank_summary": rerank_summary,
+        "search_mode": eff_search_mode,
+        "cache_hit": cache_hit,
     }
 
 
@@ -1638,6 +2047,9 @@ class FindExecutionContext:
     visual_change_threshold: float = DEFAULT_VISUAL_CHANGE_THRESHOLD
     max_keyframes_per_segment: int = DEFAULT_MAX_KEYFRAMES_PER_SEGMENT
     motion_gating: bool = False
+    allow_open_vocab: bool = False
+    search_mode: str = "auto"
+    enable_nlp_rerank: bool = True
 
 
 _FIND_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="find_search")
@@ -1892,6 +2304,9 @@ def _execute_find_job(ctx: FindExecutionContext) -> None:
 
         if res.get("analysis_status") == JOB_CANCELLED:
             final_status = JOB_CANCELLED
+        elif res.get("analysis_status") == "INTERRUPTED":
+            final_status = JOB_FAILED
+            _record_failure("FIND search was interrupted by a runtime exception inside the video scan loop.")
         elif res.get("overall_candidate_type") == CANDIDATE_UNSUPPORTED_CLASS:
             final_status = JOB_UNSUPPORTED_CLASS
         else:
@@ -1952,6 +2367,9 @@ def _search_in_worker(ctx: FindExecutionContext, cancel_ev: threading.Event, sta
         visual_change_threshold=ctx.visual_change_threshold,
         max_keyframes_per_segment=ctx.max_keyframes_per_segment,
         motion_gating=ctx.motion_gating,
+        allow_open_vocab=ctx.allow_open_vocab,
+        search_mode=ctx.search_mode,
+        enable_nlp_rerank=ctx.enable_nlp_rerank,
         _captured_output_dir=ctx.output_dir,
         _captured_crops_dir=ctx.crops_dir,
         _search_id_override=ctx.search_id,
@@ -1981,6 +2399,9 @@ def submit_find_search(
     visual_change_threshold: float = DEFAULT_VISUAL_CHANGE_THRESHOLD,
     max_keyframes_per_segment: int = DEFAULT_MAX_KEYFRAMES_PER_SEGMENT,
     motion_gating: bool = False,
+    allow_open_vocab: bool = False,
+    search_mode: str = "auto",
+    enable_nlp_rerank: bool = True,
 ) -> str:
     """Capture immutable DB/output paths and queue a FIND video search in the dedicated worker."""
     env_norm = environment.upper()
@@ -2001,7 +2422,15 @@ def submit_find_search(
         raise FileNotFoundError(f"Output directory parent unavailable for FIND worker: {captured_out}")
     captured_crops = (captured_out / "find_crops").resolve()
 
-    target_classes, mapping_kind, mapping_note = classify_query_mapping(search_query, allow_proxy=allow_proxy)
+    eff_allow_proxy = bool(allow_proxy or search_mode == "proxy")
+    eff_allow_open_vocab = bool(allow_open_vocab or search_mode == "open_vocab_attribute")
+    parsed_preview = parse_find_query(search_query, allow_proxy=eff_allow_proxy, allow_open_vocab=eff_allow_open_vocab)
+    if parsed_preview.get("search_mode") == "open_vocab_attribute":
+        target_classes = []
+        mapping_kind = CANDIDATE_VISUAL_CANDIDATE
+        mapping_note = parsed_preview.get("mapping_note", "")
+    else:
+        target_classes, mapping_kind, mapping_note = classify_query_mapping(search_query, allow_proxy=eff_allow_proxy)
     search_id = f"SRCH-{env_norm[:4]}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}-{uuid.uuid4().hex[:4].upper()}"
 
     with _FIND_LOCK:
@@ -2047,6 +2476,9 @@ def submit_find_search(
             visual_change_threshold=visual_change_threshold,
             max_keyframes_per_segment=max_keyframes_per_segment,
             motion_gating=bool(motion_gating),
+            allow_open_vocab=bool(eff_allow_open_vocab),
+            search_mode=search_mode,
+            enable_nlp_rerank=bool(enable_nlp_rerank),
         )
         now_iso = datetime.now().isoformat(timespec="seconds")
         _prune_finished_jobs_locked()

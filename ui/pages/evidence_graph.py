@@ -119,9 +119,12 @@ def _node_option(G, n: str) -> str:
 
 
 def _iframe(html: str, height: int) -> None:
-    import base64
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=height)
+    else:
+        import streamlit.components.v1 as components
 
-    st.iframe("data:text/html;base64," + base64.b64encode(html.encode("utf-8")).decode("ascii"), height=height)
+        components.html(html, height=height, scrolling=False)
 
 
 def _details_panel(eg, n: str) -> None:

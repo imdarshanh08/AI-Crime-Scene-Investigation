@@ -36,6 +36,13 @@ OBSERVATION_REGISTER_LIMIT = 60
 AUDIT_TRAIL_LIMIT = 40
 
 
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
 def esc(value: Any) -> str:
     """Escape text for ReportLab Paragraph markup.
 
@@ -140,7 +147,7 @@ def build_video_analytical_summaries(
 
         narrative = (
             f"<b>Forensic Activity Synopsis:</b> CCTV sensor <b>{esc(cam_id)}</b> recorded {dur_str} of footage ({res_str} @ {fps_str}, {size_mb:.1f} MB). "
-            f"Automated YOLOv8 inference generated <b>{total_obs} candidate sightings</b> across the active window <b>{active_window}</b>. "
+            f"Automated {_detector_label()} inference generated <b>{total_obs} candidate sightings</b> across the active window <b>{active_window}</b>. "
             f"Classified target breakdown: <i>{esc(class_summary)}</i> ({tracks_summary}). "
             f"Investigator verification audit status: <b>{status_map['Approved']} Approved</b>, "
             f"{status_map['Pending']} Pending, {status_map['Rejected']} Rejected, {status_map['Flagged']} Flagged."
@@ -702,6 +709,103 @@ def generate_pdf_report(
         story.append(Spacer(1, 4 * mm))
     except Exception:  # evaluation results are optional; never block a report
         pass
+
+    # Evidence Check records (Options A/B/C): assessment, record hash check and self-declared review history.
+    # Integrity failures (record or review history) are printed, never dropped.
+    try:
+        from services.upload_integrity.review import INDICATOR_WORDING, REVIEW_STATUS_LABELS, collect_case_evidence_checks
+
+        checks = collect_case_evidence_checks(case_id)
+        if checks["items"] or checks["problems"]:
+            story.append(Paragraph("Evidence Check Records (Options A / B / C)", section_heading))
+            story.append(Paragraph(esc(INDICATOR_WORDING) + " Reviewer names are self-declared and are not an "
+                                   "authenticated identity. A review never changes the assessment, an epistemic "
+                                   "class or a conflict state.", disclaimer_style))
+            story.append(Spacer(1, 2 * mm))
+            for prob in checks["problems"]:
+                story.append(Paragraph(f"<b>INTEGRITY FAILURE / scope note:</b> {esc(prob)}", badge_rejected))
+            for it in checks["items"]:
+                sm, integ, rv = it["summary"], it["integrity"], it["reviews"]
+                integ_style = badge_rejected if integ["failure"] else table_body_style
+                cur = rv.get("current_status")
+                if rv["chain_status"] == "BROKEN":
+                    review_txt = "INTEGRITY FAILURE in review history: " + "; ".join(rv["errors"][:4])
+                    review_style = badge_rejected
+                else:
+                    ce = rv.get("current_entry") or {}
+                    review_txt = REVIEW_STATUS_LABELS.get(cur, cur or "Pending")
+                    if ce:
+                        review_txt += (f" by {ce.get('reviewer_name')} (self-declared, not authenticated) at "
+                                       f"{ce.get('reviewed_at_utc')} UTC")
+                    review_style = table_body_style
+                rows = [
+                    ["Record", f"{it['record_id']} | {sm['type']} | evidence {it['source_id']} {it['source_name']} | "
+                               f"examined {it['examined_at']}"],
+                    ["Mode / baseline", sm["mode"] or "-"],
+                    ["Assessment (indicator, not proof)",
+                     sm["assessment"] + (f" - {sm['assessment_reason']}" if sm["assessment_reason"] else "")],
+                ]
+                if sm.get("sha256"):
+                    rows.append(["Examined evidence SHA-256",
+                                 Paragraph(f"<font face='Courier' size=6>{esc(sm['sha256'])}</font>", table_body_style)])
+                cs = sm.get("characteristics_summary") or {}
+                if cs:
+                    rows.append([
+                        "11-Characteristic status summary",
+                        f"Selected: {cs.get('selected_count', 0)}/11 | "
+                        f"MATCH: {cs.get('match_count', 0)} | DEVIATION: {cs.get('deviation_count', 0)} | "
+                        f"NOT VERIFIABLE: {cs.get('not_verifiable_count', 0)} | "
+                        f"INCONCLUSIVE: {cs.get('inconclusive_count', 0)}",
+                    ])
+                rows.extend([
+                    ["Matched characteristics", "; ".join(sm["matched"][:20]) or "none recorded"],
+                    ["Thresholds", sm["thresholds"] or "-"],
+                    ["Indicators / findings", " | ".join(sm["indicators"][:12]) or "none flagged by current checks"],
+                ])
+                eb = sm.get("epistemic_breakdown") or {}
+                if eb:
+                    if eb.get("observed_technical_facts"):
+                        rows.append(["Observed technical facts", " | ".join(str(x) for x in eb["observed_technical_facts"][:6])])
+                    if eb.get("detected_anomalies"):
+                        rows.append(["Detected anomalies", " | ".join(str(x) for x in eb["detected_anomalies"][:6])])
+                    if eb.get("interpretations"):
+                        rows.append(["Interpretations (non-exclusive)", " | ".join(str(x) for x in eb["interpretations"][:4])])
+                    if eb.get("cannot_be_established"):
+                        rows.append(["Cannot be established", " | ".join(str(x) for x in eb["cannot_be_established"][:4])])
+                if sm.get("limitations"):
+                    rows.append(["Technical limitations", " | ".join(str(x) for x in sm["limitations"][:5])])
+                rows.extend([
+                    ["Record content SHA-256",
+                     Paragraph(f"<font face='Courier' size=6>{esc(integ['stored'] or '-')}</font><br/>"
+                               f"{esc(integ['status'])}: {esc(integ['message'])}", integ_style)],
+                    ["Current review status", Paragraph(esc(review_txt), review_style)],
+                ])
+                hist = [f"#{e.get('seq')} {REVIEW_STATUS_LABELS.get(e.get('review_status'), e.get('review_status'))} "
+                        f"- {e.get('reviewer_name')} (self-declared) - {e.get('reviewed_at_utc')} UTC"
+                        f"{' - ' + str(e.get('note'))[:160] if e.get('note') else ''}"
+                        f"{'' if e.get('_chain_ok') else ' [CHAIN CHECK FAILED]'}"
+                        for e in rv["entries"][-15:]]
+                rows.append(["Review history", " | ".join(hist) or "no review recorded"])
+                story.append(_table(["Field", "Value"], rows, [42 * mm, 132 * mm]))
+                c_rows = [r for r in (sm.get("characteristics_rows") or []) if isinstance(r, dict)]
+                if c_rows:
+                    story.append(Spacer(1, 1.5 * mm))
+                    story.append(_table(
+                        ["Characteristic", "Expected", "Actual", "Status", "Explanation"],
+                        [[
+                            str(r.get("characteristic") or r.get("key") or "")[:40],
+                            str(r.get("expected_value") if r.get("expected_value") is not None else "-")[:45],
+                            str(r.get("actual_value") if r.get("actual_value") is not None else "-")[:45],
+                            str(r.get("status") or "NOT VERIFIABLE"),
+                            str(r.get("explanation") or "")[:120],
+                        ] for r in c_rows[:11]],
+                        [34 * mm, 30 * mm, 30 * mm, 24 * mm, 56 * mm],
+                    ))
+                story.append(Spacer(1, 3 * mm))
+            story.append(Spacer(1, 2 * mm))
+    except Exception as exc:  # the report is still produced, and says the section could not be built
+        story.append(Paragraph(f"Evidence Check records could not be read: {esc(type(exc).__name__)}: {esc(exc)}",
+                               badge_rejected))
 
     # 10. Investigator audit trail
     if audit_logs_df is not None and not audit_logs_df.empty:

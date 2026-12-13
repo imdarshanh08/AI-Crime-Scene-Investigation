@@ -315,8 +315,15 @@ def run_acoustic_forensic_audit(
     media_path: str,
     source_id: str,
     investigation_id: str = "",
+    check_gatekeeper: bool = False,
 ) -> Dict[str, Any]:
-    """Execute complete acoustic forensic pipeline on media evidence."""
+    """Execute complete acoustic forensic pipeline on media evidence.
+
+    ``check_gatekeeper``: when True the registered source must pass the Gatekeeper (case scope, lifecycle,
+    quarantine and SHA-256 of the registered file) for ACOUSTIC_FORENSIC_ANALYSIS before anything is decoded;
+    a refusal raises PermissionError and nothing is analysed or saved. Callers that have already authorised
+    the source themselves (Unified Forensics, the upload workflow, the demo lab) keep the default.
+    """
     from storage import db_manager as _db
 
     src = _db.get_source_by_id(source_id)
@@ -327,6 +334,12 @@ def run_acoustic_forensic_audit(
         raise ValueError(f"Source '{source_id}' has no investigation ownership.")
     if investigation_id:
         _db.assert_source_in_case(source_id, investigation_id)
+    if check_gatekeeper:
+        from services.gatekeeper import authorize_operation
+
+        decision = authorize_operation(source_id, "ACOUSTIC_FORENSIC_ANALYSIS", case_id=investigation_id or src_case)
+        if not decision.allowed:
+            raise PermissionError(f"Gatekeeper blocked ACOUSTIC_FORENSIC_ANALYSIS: {decision.reason}")
     investigation_id = src_case
     audio_meta = extract_audio_metadata(media_path)
     waveform, sr = extract_audio_waveform(media_path, target_sr=16000)

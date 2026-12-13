@@ -1,5 +1,11 @@
 # TRACE-AI next task (handover, keep short)
 
+**Latest (2026-12-05, Claude Code, workspace D:):** master mission done; read `TRACE_AI_MASTER_MISSION_FINAL_REPORT_2026-12-05.md`
+and `TRACE_AI_MASTER_MISSION_TASK_LEDGER_2026-12-05.md`. Full regression: Ran 777, OK, 4 skipped. Nothing committed.
+Next: (1) route hybrid CCTV 3D through calibration-aware `build_spec`; (2) SCENE_SETTING for indoor narrative vs outdoor
+CCTV; (3) review/PDF integration for Evidence Check A/B/C records; (4) run demo cases INV-TC04 and INT-TC01 in the UI and
+re-run `tools/demo_library/build_demo_library.py`. Older notes below are history.
+
 Updated 2026-12-02 17:10 by Claude Code. Full history and evidence: the 2026-12-01/02 entries at the end of
 `TRACE_AI_DEVELOPMENT_LEDGER.md`.
 

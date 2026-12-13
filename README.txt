@@ -20,7 +20,7 @@ Your existing app already uses NetworkX. PyVis can be added for interactive rend
 
 Run the synthetic test
 ----------------------
-Open PowerShell in C:\CrimeInvestigationAI, activate your existing .venv if desired,
+Open PowerShell in D:\CrimeInvestigationAI, activate your existing .venv if desired,
 and copy these files into that folder. Then run:
 
     .\.venv\Scripts\python.exe demo_evidence_graph.py

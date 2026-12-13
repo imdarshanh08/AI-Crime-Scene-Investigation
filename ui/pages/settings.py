@@ -18,6 +18,13 @@ from ui.state import active_investigation_id, device_info, sync_session_from_dat
 from ui.views.association_view import render_transit_settings
 
 
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
 def _sources_registry(case_id: str):
     st.subheader("Evidence sources")
     st.caption(
@@ -135,7 +142,7 @@ def _hardware():
     _, device_str = device_info()
     rows = {
         "Detection device": device_str,
-        "Vision model": "YOLOv8 Nano (Ultralytics) with ByteTrack",
+        "Vision model": f"{_detector_label()} (Ultralytics) with ByteTrack",
         "Speech model": "Faster-Whisper on CPU (int8), keeping GPU memory for detection",
         "Graph engine": "NetworkX (Louvain, Dijkstra, centrality) rendered with vis-network",
         "Case database": f"SQLite WAL, schema v{db_manager.get_schema_version()} ({MASTER_DB_PATH.name})",
@@ -176,7 +183,7 @@ def _sample_loader(case_id: str):
         db_manager.assert_investigation_exists(case_id)
         from services.media.intake import ingest_evidence
 
-        loaded, rejected = 0, 0
+        loaded, rejected, in_case, elsewhere = 0, 0, 0, 0
         for sample_file in samples:
             # Shared intake: the archive file is hashed in place, an already-registered file (same SHA-256, any
             # case) is skipped before anything is copied, and the copy in uploads/ never replaces a different
@@ -190,13 +197,20 @@ def _sample_loader(case_id: str):
             )
             if res.status == "registered":
                 loaded += 1
-            elif res.status != "duplicate":
+            elif res.status == "duplicate":
+                if res.linkable:
+                    elsewhere += 1
+                else:
+                    in_case += 1
+            else:
                 rejected += 1
         sync_session_from_database()
-        if loaded:
-            msg = f"{loaded} new video(s) registered in {case_id}."
-        else:
-            msg = "No new video registered." if rejected else "All archived videos are already registered."
+        msg = f"{loaded} new video(s) registered in {case_id}." if loaded else "No new video registered."
+        if in_case:
+            msg += f" {in_case} already in this case."
+        if elsewhere:
+            msg += (f" {elsewhere} already held by another investigation (not registered again; link them from "
+                    "Evidence Upload if this case needs them).")
         if rejected:
             msg += f" {rejected} file(s) could not be registered (see the audit trail and chain of custody)."
         st.toast(msg)

@@ -1,0 +1,166 @@
+{
+  "case_id": "HOME_CASE_001",
+  "domain": "FIND",
+  "generated_utc": "2026-12-06T16:56:23.979271+00:00",
+  "total_bytes": 7915017,
+  "files": [
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/metadata/all_labels.json",
+      "filename": "all_labels.json",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 340384,
+      "sha256": "789c7ba6a9ec1a79a5b7fa33ac8aebfdbba440679bb8f2dbe73958badd741910",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/raw/main/all_labels.json"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/metadata/Home1-Layout.png",
+      "filename": "Home1-Layout.png",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 497305,
+      "sha256": "6e0bbc1e7282b22829346334fdf1e691d0f3fee12fc791d7083f6aed5369ec71",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/Home1-Layout.png"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_00-View1-Part2.mp4",
+      "filename": "MSHome1_01_00-View1-Part2.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 794441,
+      "sha256": "677c49796277aae8471511361475d42e462004be3a0f036362495f474925c821",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/MultiSensor-Home1.zip#01/00-View1-Part2.mp4"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_00-View2-Part2.mp4",
+      "filename": "MSHome1_01_00-View2-Part2.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 840437,
+      "sha256": "1d9e592e30cbf25a5d367ec369073e71483fa67c27f14fa403c02a5cbd42f27f",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/MultiSensor-Home1.zip#01/00-View2-Part2.mp4"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_03-View1-Part1.mp4",
+      "filename": "MSHome1_01_03-View1-Part1.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 1437323,
+      "sha256": "6a7d520146fcd245ebe143ad77acc5b61b323f9083dcf854913a00036a66b0b2",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/MultiSensor-Home1.zip#01/03-View1-Part1.mp4"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_03-View2-Part1.mp4",
+      "filename": "MSHome1_01_03-View2-Part1.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 1484422,
+      "sha256": "d1a502e97d00a3648d64877eb04bc63b314d89fe3bc2ebd1908ec53fb85c28d1",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/MultiSensor-Home1.zip#01/03-View2-Part1.mp4"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_03-View3-Part1.mp4",
+      "filename": "MSHome1_01_03-View3-Part1.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 1588782,
+      "sha256": "1cdf2ef3a25fddaf85d74899e2b9f7bbe54a361fba6c691836cfc0b730711ec2",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/MultiSensor-Home1.zip#01/03-View3-Part1.mp4"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_16-View1-Part1.mp4",
+      "filename": "MSHome1_01_16-View1-Part1.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 926424,
+      "sha256": "03dd35fa536cb1251a8bf5265dce8861968ba013948492c70deb266a74e69feb",
+      "source_org": "Nagoya Univ. (thanhhff/MultiSensor-Home1)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://huggingface.co/datasets/thanhhff/MultiSensor-Home1/resolve/main/MultiSensor-Home1.zip#01/16-View1-Part1.mp4"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/reference_images/HOME_CASE_001_DERIVED_REF_couch.jpg",
+      "filename": "HOME_CASE_001_DERIVED_REF_couch.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 4377,
+      "sha256": "b631fdcd62b330498ee44f0728f4186fc1e20bdc46d1bdedee50c7f893de971b",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_001",
+      "rel_path": "FIND/HOME_CASE_001/reference_images/HOME_CASE_001_DERIVED_REF_tv.jpg",
+      "filename": "HOME_CASE_001_DERIVED_REF_tv.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1122,
+      "sha256": "d566b691c95914c6fa798918bb2c3826b593711203a7c68fe52bbf54a11c2990",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [
+      {
+        "frame": 322,
+        "t_sec": 10.74,
+        "bbox": [
+          226,
+          79,
+          261,
+          110
+        ]
+      },
+      {
+        "frame": 901,
+        "t_sec": 30.06,
+        "bbox": [
+          63,
+          99,
+          173,
+          177
+        ]
+      }
+    ],
+    "HOME_CASE_002_crops": [],
+    "CRIME_CASE_001_cut": null,
+    "CRIME_CASE_002_cut": null,
+    "PROTECT_CASE_002_blackout": null
+  }
+}

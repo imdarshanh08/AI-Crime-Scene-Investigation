@@ -22,8 +22,24 @@ import numpy as np
 
 from core.config import PROTECT_CLIPS_DIR, PROTECT_DIR, PROTECT_SNAPSHOTS_DIR, PROTECT_SIMULATION_UPLOADS_DIR
 from services.audio.acoustic_forensics import detect_sound_events, extract_audio_waveform
-from services.detection.yolo_detector import get_optimal_device, load_model
+from services.detection.yolo_detector import configure_inference, get_optimal_device, load_model
 from services.protect.live_monitor import MultiCameraMonitorRegistry, finalize_segment_with_hash
+from services.protect.boundary_geometry import (
+    BOUNDARY_TYPES,
+    DEFAULT_BOUNDARY_COLORS,
+    IMAGE_PLANE_CAVEAT,
+    TrackContinuityBridge,
+    anchor_point_for_detection,
+    draw_boundaries_on_frame,
+    is_normalized_coords,
+    normalize_geometry,
+    point_in_polygon,
+    resolve_geometry_to_pixels,
+    validate_boundary_geometry,
+)
+from services.protect.polygon_zone_eval import PolygonZoneEvaluator
+from services.protect.tripwire_eval import TripwireEvaluator
+from services.protect.dwell_zone_eval import DwellZoneEvaluator
 from services.protect.threat_engine import (
     check_abandoned_object,
     check_after_hours,
@@ -43,11 +59,14 @@ from storage.db_manager import (
     approve_emergency_escalation,
     check_and_process_escalation_deadlines,
     create_protect_alert,
+    delete_protect_boundary,
     delete_protect_sim_footage,
     get_db_connection,
     get_protect_acknowledgements,
     get_protect_alert_by_id,
     get_protect_alerts,
+    get_protect_boundaries,
+    get_protect_boundary_by_id,
     get_protect_cameras,
     get_protect_escalations,
     get_protect_evidence_package,
@@ -61,11 +80,13 @@ from storage.db_manager import (
     record_protect_acknowledgement,
     record_protect_notification,
     save_observation,
+    save_protect_boundary,
     save_protect_camera,
     save_protect_incident,
     save_protect_rule,
     save_protect_sim_footage,
     save_source_record,
+    set_protect_boundary_enabled,
     update_protect_alert_read_status,
     update_protect_alert_status,
 )
@@ -272,8 +293,10 @@ def extract_simulation_frame(
     if not ret or frame is None:
         return {"success": False, "error": "Failed to read frame"}
 
+    had_configured_rules = bool(rules) if rules is not None else None
     if rules is None:
         rules = get_protect_rules(camera_id=camera_id)
+        had_configured_rules = bool(rules)
         if not rules:
             rules = [{
                 "rule_id": "RULE-SIM-01",
@@ -311,6 +334,7 @@ def extract_simulation_frame(
     model_names = getattr(model, "names", None) or {}
 
     try:
+        configure_inference(model, device)
         results = model.track(frame, persist=True, device=device, verbose=False, tracker="bytetrack.yaml")
     except Exception as exc:
         logger.error("Simulation model inference failed: %s", exc)
@@ -326,46 +350,52 @@ def extract_simulation_frame(
                 del model
             except Exception:
                 pass
+            try:
+                from services import gpu_coordinator
+
+                gpu_coordinator.release_cached_memory()
+            except Exception:
+                pass
     annotated = frame.copy()
     h_f, w_f = frame.shape[:2]
 
-    # Extract zone coordinates from active rule if available
+    # Resolve active zone coordinates (supports both pixel and normalized [0..1] geometry)
+    h_f, w_f = frame.shape[:2]
     active_zone_rule = next((r for r in rules if r.get("rule_type") == "ZONE_INTRUSION" and r.get("is_enabled", 1)), None)
+    default_poly = [
+        [int(w_f * 0.1), int(h_f * 0.35)],
+        [int(w_f * 0.9), int(h_f * 0.35)],
+        [int(w_f * 0.9), int(h_f * 0.85)],
+        [int(w_f * 0.1), int(h_f * 0.85)],
+    ]
     if active_zone_rule:
         try:
             r_p = json.loads(active_zone_rule.get("parameters_json", "{}"))
-            zone_poly = r_p.get("zone_coords") or [
-                [int(w_f * 0.1), int(h_f * 0.35)],
-                [int(w_f * 0.9), int(h_f * 0.35)],
-                [int(w_f * 0.9), int(h_f * 0.85)],
-                [int(w_f * 0.1), int(h_f * 0.85)],
-            ]
+            raw_poly = r_p.get("zone_coords")
+            if isinstance(raw_poly, list) and len(raw_poly) >= 3:
+                zone_poly = [[int(round(p[0])), int(round(p[1]))] for p in resolve_geometry_to_pixels(raw_poly, w_f, h_f, r_p.get("coord_space"))]
+            else:
+                zone_poly = default_poly
         except Exception:
-            zone_poly = [
-                [int(w_f * 0.1), int(h_f * 0.35)],
-                [int(w_f * 0.9), int(h_f * 0.35)],
-                [int(w_f * 0.9), int(h_f * 0.85)],
-                [int(w_f * 0.1), int(h_f * 0.85)],
-            ]
+            zone_poly = default_poly
     else:
-        zone_poly = [
-            [int(w_f * 0.1), int(h_f * 0.35)],
-            [int(w_f * 0.9), int(h_f * 0.35)],
-            [int(w_f * 0.9), int(h_f * 0.85)],
-            [int(w_f * 0.1), int(h_f * 0.85)],
-        ]
+        zone_poly = default_poly
 
-    # Draw simulated security boundary overlay
-    cv2.polylines(annotated, [np.array(zone_poly, np.int32)], isClosed=True, color=(0, 165, 255), thickness=2)
-    cv2.putText(
-        annotated,
-        "[SIMULATION ZONE 1 - RESTRICTED]",
-        (zone_poly[0][0] + 10, max(25, zone_poly[0][1] + 25)),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.55,
-        (0, 165, 255),
-        2,
-    )
+    # Overlay saved visual monitoring boundaries on display copy (falls back to default zone outline)
+    cam_boundaries = get_protect_boundaries(camera_id=camera_id, enabled_only=True)
+    if cam_boundaries:
+        annotated = draw_boundaries_on_frame(annotated, cam_boundaries)
+    elif active_zone_rule is not None or not had_configured_rules:
+        cv2.polylines(annotated, [np.array(zone_poly, np.int32)], isClosed=True, color=(0, 165, 255), thickness=2)
+        cv2.putText(
+            annotated,
+            "[SIMULATION ZONE 1 - RESTRICTED]",
+            (zone_poly[0][0] + 10, max(25, zone_poly[0][1] + 25)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (0, 165, 255),
+            2,
+        )
 
     detections = []
     sim_alerts = []
@@ -393,7 +423,8 @@ def extract_simulation_frame(
                     pass
 
             is_intruder_class = cls_name.lower() in target_classes
-            is_in_zone = is_intruder_class and check_zone_intrusion([x1, y1, x2, y2], zone_poly)
+            zone_eval_active = active_zone_rule is not None or not had_configured_rules
+            is_in_zone = zone_eval_active and is_intruder_class and check_zone_intrusion([x1, y1, x2, y2], zone_poly)
             box_color = (0, 0, 255) if is_in_zone else ((0, 255, 0) if is_intruder_class else (180, 180, 180))
 
             # Draw bbox
@@ -708,32 +739,86 @@ _RULE_KEYS = {
     "CONFRONTATION": (),
     "WEAPON_LIKE": (),
     "ABANDONED_OBJECT": ("threshold_sec",),
+    "VIRTUAL_TRIPWIRE": ("line_coords", "direction", "target_classes", "cooldown_sec"),
+    "DWELL_ZONE": ("zone_coords", "target_classes", "dwell_sec", "cooldown_sec"),
+}
+
+_RULE_TYPE_ALIASES: Dict[str, str] = {
+    "LINE_CROSS": "VIRTUAL_TRIPWIRE",
+    "TRIPWIRE": "VIRTUAL_TRIPWIRE",
+    "TRIPWIRE_CROSSING": "VIRTUAL_TRIPWIRE",
+    "POLYGON_ZONE": "ZONE_INTRUSION",
+    "DWELL_TIME": "DWELL_ZONE",
 }
 
 
-def parse_zone(text: str) -> List[List[int]]:
-    """'50,50; 400,50; 400,300' -> [[50, 50], [400, 50], [400, 300]] (pixels of the camera image)."""
-    pts = []
+def normalize_rule_type(rule_type: str) -> str:
+    """Map legacy or UI boundary aliases to canonical PROTECT rule_type strings."""
+    key = str(rule_type or "").strip().upper()
+    return _RULE_TYPE_ALIASES.get(key, key)
+
+
+def _format_coord_value(val: float, normalized: bool) -> Any:
+    return round(float(val), 6) if normalized else int(round(float(val)))
+
+
+def parse_zone(text: str) -> List[List[Any]]:
+    """Parse 'x,y; x,y; ...' into >=3 polygon vertices (preserving normalized 0..1 floats or integer pixels)."""
+    raw_pairs: List[Tuple[float, float]] = []
     for part in re.split(r"[;\n]+", str(text or "").strip()):
         if not part.strip():
             continue
         xy = [v for v in re.split(r"[,\s]+", part.strip()) if v]
         if len(xy) != 2:
             raise ValueError(f"'{part.strip()}' is not an x,y pair")
-        pts.append([int(float(xy[0])), int(float(xy[1]))])
-    if len(pts) < 3:
+        raw_pairs.append((float(xy[0]), float(xy[1])))
+    if len(raw_pairs) < 3:
         raise ValueError("a zone needs at least 3 points")
+    norm_mode = is_normalized_coords(raw_pairs)
+    return [[_format_coord_value(x, norm_mode), _format_coord_value(y, norm_mode)] for x, y in raw_pairs]
+
+
+def parse_line(text: str) -> List[List[Any]]:
+    """Parse 'x1,y1; x2,y2' into 2 tripwire endpoints (preserving normalized 0..1 floats or integer pixels)."""
+    raw_pairs: List[Tuple[float, float]] = []
+    for part in re.split(r"[;\n]+", str(text or "").strip()):
+        if not part.strip():
+            continue
+        xy = [v for v in re.split(r"[,\s]+", part.strip()) if v]
+        if len(xy) != 2:
+            raise ValueError(f"'{part.strip()}' is not an x,y pair")
+        raw_pairs.append((float(xy[0]), float(xy[1])))
+    if len(raw_pairs) != 2:
+        raise ValueError("a virtual tripwire requires exactly 2 endpoints")
+    norm_mode = is_normalized_coords(raw_pairs)
+    pts = [[_format_coord_value(x, norm_mode), _format_coord_value(y, norm_mode)] for x, y in raw_pairs]
+    if math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) < (1e-4 if norm_mode else 1.0):
+        raise ValueError("virtual tripwire endpoints cannot be identical")
     return pts
 
 
 def build_rule_params(rule_type: str, fields: Dict[str, Any]) -> Dict[str, Any]:
     """Parameters for a rule from form fields, keeping only the keys its type uses. Raises ValueError if invalid."""
+    rule_type = normalize_rule_type(rule_type)
     if rule_type not in _RULE_KEYS:
         raise ValueError(f"unknown rule type {rule_type}")
     out: Dict[str, Any] = {}
     for key in _RULE_KEYS[rule_type]:
         if key == "zone_coords":
-            out[key] = parse_zone(fields.get("zone_text", ""))
+            if fields.get("zone_coords"):
+                out[key] = _coerce_zone_coords(fields["zone_coords"])
+            else:
+                out[key] = parse_zone(fields.get("zone_text", ""))
+        elif key == "line_coords":
+            if fields.get("line_coords"):
+                out[key] = _coerce_line_coords(fields["line_coords"])
+            else:
+                out[key] = parse_line(fields.get("line_text") or fields.get("zone_text", ""))
+        elif key == "direction":
+            d = str(fields.get("direction") or fields.get("direction_mode") or "BOTH").strip().upper()
+            if d not in ("A_TO_B", "B_TO_A", "BOTH"):
+                raise ValueError("direction must be A_TO_B, B_TO_A, or BOTH")
+            out[key] = d
         elif key == "target_classes":
             classes = [c for c in fields.get("target_classes") or [] if c]
             if not classes:
@@ -745,7 +830,12 @@ def build_rule_params(rule_type: str, fields: Dict[str, Any]) -> Dict[str, Any]:
                 raise ValueError(f"{key} must be 0-23")
             out[key] = h
         elif key == "dwell_sec":
-            out[key] = max(0.0, float(fields.get(key) or 0.0))
+            val = max(0.0, float(fields.get(key) or 0.0))
+            if rule_type == "DWELL_ZONE" and val <= 0.0:
+                val = max(1.0, float(fields.get("dwell_threshold_sec") or 10.0))
+            out[key] = val
+        elif key == "cooldown_sec":
+            out[key] = max(0.0, float(fields.get(key) if fields.get(key) is not None else 5.0))
         elif key == "threshold":
             out[key] = max(2, int(fields.get(key) or 4))
         elif key == "threshold_sec":
@@ -753,14 +843,753 @@ def build_rule_params(rule_type: str, fields: Dict[str, Any]) -> Dict[str, Any]:
     return out
 # Rule types the stream pass applies, with their parameters (shown in the PROTECT rule editor).
 RULE_TYPE_HELP = {
-    "ZONE_INTRUSION": 'zone_coords [[x,y],...], target_classes, dwell_sec (measured over sampled frames; 0 = first frame)',
+    "ZONE_INTRUSION": 'zone_coords [[x,y],...], target_classes, dwell_sec (and optional trigger_on enter/exit/both, coord_space normalized/pixel)',
     "SCHEDULE_ENTRY": "start_hour, end_hour, target_classes, dwell_sec",
     "CROWD_SURGE": "threshold (person detections in one sampled frame)",
     "CAMERA_TAMPERING": "none (image check: darkness, glare, defocus; a heuristic, not a confirmed act)",
-    "CONFRONTATION": "none (two person boxes closer than 45 px; a proximity rule, not a recognised action)",
+    "CONFRONTATION": "window_sec, min_consecutive (defaults 3.5 s, 2 hits; scale-normalised box overlap — a proximity rule, not a recognised action)",
     "WEAPON_LIKE": "none (COCO class names knife, scissors, baseball bat; no weapon model is installed)",
     "ABANDONED_OBJECT": "threshold_sec (backpack, suitcase or handbag stationary with no person within 100 px)",
+    "VIRTUAL_TRIPWIRE": "line_coords [[x1,y1],[x2,y2]], direction (A_TO_B, B_TO_A, BOTH), target_classes, cooldown_sec",
+    "DWELL_ZONE": "zone_coords [[x,y],...], target_classes, dwell_sec (>0s), cooldown_sec",
 }
+
+SUPPORTED_VEHICLE_CLASSES: Tuple[str, ...] = ("car", "truck", "motorcycle", "bus")
+SUPPORTED_OBJECT_CLASSES: Tuple[str, ...] = (
+    "person",
+    "car",
+    "truck",
+    "motorcycle",
+    "bus",
+    "bicycle",
+    "backpack",
+    "handbag",
+    "suitcase",
+    "knife",
+    "scissors",
+    "baseball bat",
+)
+VALID_PRIORITIES: Tuple[str, ...] = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL")
+DEFAULT_ZONE_COORDS: List[List[int]] = [[50, 50], [400, 50], [400, 300], [50, 300]]
+
+SCHEDULE_PRESETS: Dict[str, Optional[Tuple[int, int]]] = {
+    "All Day (24/7)": None,
+    "After 6 PM (18:00 - 06:00)": (18, 6),
+    "Night Lockdown (22:00 - 06:00)": (22, 6),
+    "Before 6 AM (00:00 - 06:00)": (0, 6),
+    "Business Hours (09:00 - 17:00)": (9, 17),
+    "Custom": None,
+}
+
+UNSUPPORTED_CAPABILITIES: List[Dict[str, str]] = [
+    {
+        "capability": "OBJECT_REMOVED / Stolen Item Tracking",
+        "reason": "PROTECT supports ABANDONED_OBJECT stationarity only; removed-object delta tracking is not implemented.",
+    },
+    {
+        "capability": "FACE_RECOGNITION / Person Identification",
+        "reason": "Prohibited under TRACE-AI policy (D8) and not implemented.",
+    },
+    {
+        "capability": "LICENSE_PLATE_OCR / ANPR",
+        "reason": "License plate text recognition is not implemented as a PROTECT rule.",
+    },
+    {
+        "capability": "ACOUSTIC_LIVE_RULE (Gunshot / Scream)",
+        "reason": "Acoustic impulse checks run during recorded simulation replay only, not as configurable live rules.",
+    },
+    {
+        "capability": "VELOCITY_SPEEDING",
+        "reason": "Object velocity / speeding estimation is not implemented in PROTECT.",
+    },
+]
+
+
+def _coerce_zone_coords(raw_coords: Any) -> List[List[Any]]:
+    """Validate and coerce polygon coordinates (preserving normalized [0..1] floats or integer pixel pairs)."""
+    if not isinstance(raw_coords, (list, tuple)) or len(raw_coords) < 3:
+        raise ValueError("zone_coords must be a list of at least 3 [x, y] points")
+    raw_pairs: List[Tuple[float, float]] = []
+    for pt in raw_coords:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ValueError(f"invalid zone point {pt!r}; expected [x, y]")
+        raw_pairs.append((float(pt[0]), float(pt[1])))
+    norm_mode = is_normalized_coords(raw_pairs)
+    return [[_format_coord_value(x, norm_mode), _format_coord_value(y, norm_mode)] for x, y in raw_pairs]
+
+
+def _coerce_line_coords(raw_coords: Any) -> List[List[Any]]:
+    """Validate and coerce 2-point tripwire coordinates (preserving normalized [0..1] floats or integer pixel pairs)."""
+    if not isinstance(raw_coords, (list, tuple)) or len(raw_coords) != 2:
+        raise ValueError("line_coords must be a list of exactly 2 [x, y] endpoints")
+    raw_pairs: List[Tuple[float, float]] = []
+    for pt in raw_coords:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+            raise ValueError(f"invalid tripwire point {pt!r}; expected [x, y]")
+        raw_pairs.append((float(pt[0]), float(pt[1])))
+    norm_mode = is_normalized_coords(raw_pairs)
+    pts = [[_format_coord_value(x, norm_mode), _format_coord_value(y, norm_mode)] for x, y in raw_pairs]
+    if math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) < (1e-4 if norm_mode else 1.0):
+        raise ValueError("virtual tripwire endpoints cannot be identical")
+    return pts
+
+
+def list_configured_zones(
+    cameras: Optional[List[Dict[str, Any]]] = None,
+    rules: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Return configured visual boundaries, rule zones, and camera locations."""
+    cams = cameras if cameras is not None else get_protect_cameras()
+    all_rules = rules if rules is not None else get_protect_rules()
+    cam_by_id = {c["camera_id"]: c for c in cams if c.get("camera_id")}
+    zones: List[Dict[str, Any]] = []
+
+    try:
+        saved_boundaries = get_protect_boundaries()
+    except Exception:
+        saved_boundaries = []
+    for b in saved_boundaries:
+        cid = str(b.get("camera_id") or "")
+        cam = cam_by_id.get(cid, {})
+        geom = b.get("geometry") or []
+        btype = str(b.get("boundary_type") or "POLYGON_ZONE").upper()
+        zones.append({
+            "zone_id": str(b.get("boundary_id") or ""),
+            "boundary_id": str(b.get("boundary_id") or ""),
+            "zone_name": str(b.get("name") or "").strip(),
+            "description": str(b.get("description") or "").strip(),
+            "camera_id": cid,
+            "camera_name": str(cam.get("name") or cid),
+            "camera_location": str(cam.get("location") or ""),
+            "zone_coords": geom if btype != "VIRTUAL_TRIPWIRE" else [],
+            "line_coords": geom if btype == "VIRTUAL_TRIPWIRE" else [],
+            "geometry": geom,
+            "boundary_type": btype,
+            "direction_mode": str(b.get("direction_mode") or "BOTH").upper(),
+            "dwell_threshold_sec": float(b.get("dwell_threshold_sec") or 0.0),
+            "target_classes": list(b.get("target_classes") or ["person"]),
+            "cooldown_sec": float(b.get("cooldown_sec") if b.get("cooldown_sec") is not None else 5.0),
+            "coord_space": "normalized",
+            "rule_id": str(b.get("rule_id") or ""),
+            "rule_type": (
+                "VIRTUAL_TRIPWIRE" if btype == "VIRTUAL_TRIPWIRE"
+                else ("DWELL_ZONE" if btype == "DWELL_ZONE" else "ZONE_INTRUSION")
+            ),
+            "source": "boundary",
+            "is_enabled": bool(b.get("is_enabled", 1)),
+        })
+
+    for r in all_rules:
+        rid = str(r.get("rule_id") or "")
+        cid = str(r.get("camera_id") or "")
+        try:
+            params = json.loads(r.get("parameters_json") or "{}")
+            if not isinstance(params, dict):
+                params = {}
+        except ValueError:
+            params = {}
+        coords = params.get("zone_coords")
+        line_coords = params.get("line_coords")
+        has_poly = isinstance(coords, list) and len(coords) >= 3
+        has_line = isinstance(line_coords, list) and len(line_coords) == 2
+        if has_poly or has_line:
+            meta = params.get("_rule_meta") if isinstance(params.get("_rule_meta"), dict) else {}
+            zname = str(meta.get("zone_name") or r.get("name") or rid).strip()
+            cam = cam_by_id.get(cid, {})
+            zones.append({
+                "zone_id": rid,
+                "boundary_id": str(params.get("boundary_id") or ""),
+                "zone_name": zname,
+                "camera_id": cid,
+                "camera_name": str(cam.get("name") or cid),
+                "camera_location": str(cam.get("location") or ""),
+                "zone_coords": coords if has_poly else [],
+                "line_coords": line_coords if has_line else [],
+                "geometry": line_coords if has_line else coords,
+                "boundary_type": "VIRTUAL_TRIPWIRE" if has_line else (
+                    "DWELL_ZONE" if normalize_rule_type(r.get("rule_type", "")) == "DWELL_ZONE" else "POLYGON_ZONE"
+                ),
+                "direction_mode": str(params.get("direction") or params.get("trigger_on") or "BOTH").upper(),
+                "dwell_threshold_sec": float(params.get("dwell_sec") or 0.0),
+                "target_classes": list(params.get("target_classes") or ["person"]),
+                "cooldown_sec": float(params.get("cooldown_sec") if params.get("cooldown_sec") is not None else 5.0),
+                "coord_space": str(params.get("coord_space") or ""),
+                "rule_id": rid,
+                "rule_type": str(r.get("rule_type") or ""),
+                "source": "rule",
+                "is_enabled": bool(r.get("is_enabled", 1)),
+            })
+
+    for cam in cams:
+        cid = str(cam.get("camera_id") or "")
+        cname = str(cam.get("name") or cid).strip()
+        cloc = str(cam.get("location") or "").strip()
+        zones.append({
+            "zone_id": f"CAM:{cid}",
+            "zone_name": cloc or cname or cid,
+            "camera_id": cid,
+            "camera_name": cname,
+            "camera_location": cloc,
+            "zone_coords": [],
+            "rule_id": "",
+            "rule_type": "",
+            "source": "camera",
+            "is_enabled": bool(cam.get("is_active", 1)),
+        })
+    return zones
+
+
+def list_supported_monitoring_capabilities(
+    cameras: Optional[List[Dict[str, Any]]] = None,
+    rules: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Return operationally supported PROTECT events, COCO subjects, cameras, zones, and schedule presets."""
+    cams = cameras if cameras is not None else get_protect_cameras()
+    all_rules = rules if rules is not None else get_protect_rules()
+    return {
+        "supported_events": dict(RULE_TYPE_HELP),
+        "supported_object_classes": list(SUPPORTED_OBJECT_CLASSES),
+        "supported_vehicle_classes": list(SUPPORTED_VEHICLE_CLASSES),
+        "cameras": [
+            {
+                "camera_id": c.get("camera_id", ""),
+                "name": c.get("name", ""),
+                "location": c.get("location", ""),
+                "is_active": bool(c.get("is_active", 1)),
+            }
+            for c in cams
+        ],
+        "configured_zones": list_configured_zones(cams, all_rules),
+        "schedule_presets": {
+            k: ({"start_hour": v[0], "end_hour": v[1]} if v is not None else None)
+            for k, v in SCHEDULE_PRESETS.items()
+        },
+        "unsupported_capabilities": list(UNSUPPORTED_CAPABILITIES),
+    }
+
+
+def build_structured_rule(
+    *,
+    rule_id: str,
+    camera_id: str,
+    name: str,
+    rule_type: str,
+    priority: str = "MEDIUM",
+    is_enabled: int = 1,
+    parameters: Optional[Dict[str, Any]] = None,
+    fields: Optional[Dict[str, Any]] = None,
+    source_mode: str = "manual",
+    raw_instruction: str = "",
+    zone_name: str = "",
+    schedule_label: str = "",
+    desired_action: str = "alert",
+    operator_approved: bool = False,
+    approved_by: str = "",
+    approved_at: str = "",
+    include_optional_zone: bool = False,
+) -> Dict[str, Any]:
+    """Build the unified StructuredProtectRule specification shared by Manual and NLP configuration."""
+    rtype = normalize_rule_type(rule_type)
+    if rtype not in _RULE_KEYS:
+        raise ValueError(f"unknown rule type {rule_type}")
+
+    if parameters is not None:
+        if not isinstance(parameters, dict):
+            raise ValueError("parameters must be a JSON object")
+        params = {k: v for k, v in parameters.items() if k != "_rule_meta"}
+    else:
+        src_fields = dict(fields or {})
+        params = build_rule_params(rtype, src_fields)
+        if rtype == "ZONE_INTRUSION":
+            trig = str(src_fields.get("trigger_on") or "").strip().lower()
+            if trig in ("enter", "exit", "both") and trig != "enter":
+                params["trigger_on"] = trig
+            if src_fields.get("boundary_id"):
+                params["boundary_id"] = str(src_fields["boundary_id"]).strip()
+            if params.get("zone_coords") and is_normalized_coords(params["zone_coords"]):
+                params["coord_space"] = "normalized"
+            if src_fields.get("cooldown_sec") is not None and (params.get("trigger_on") or params.get("boundary_id")):
+                params["cooldown_sec"] = max(0.0, float(src_fields["cooldown_sec"]))
+        elif rtype in ("VIRTUAL_TRIPWIRE", "DWELL_ZONE"):
+            if src_fields.get("boundary_id"):
+                params["boundary_id"] = str(src_fields["boundary_id"]).strip()
+            coord_list = params.get("line_coords") if rtype == "VIRTUAL_TRIPWIRE" else params.get("zone_coords")
+            if coord_list and is_normalized_coords(coord_list):
+                params["coord_space"] = "normalized"
+        elif rtype == "SCHEDULE_ENTRY" and (include_optional_zone or bool(src_fields.get("use_zone"))):
+            if src_fields.get("zone_coords"):
+                params["zone_coords"] = _coerce_zone_coords(src_fields["zone_coords"])
+            elif str(src_fields.get("zone_text") or "").strip():
+                params["zone_coords"] = parse_zone(src_fields["zone_text"])
+            if params.get("zone_coords") and is_normalized_coords(params["zone_coords"]):
+                params["coord_space"] = "normalized"
+
+    prio = str(priority or "MEDIUM").strip().upper()
+    if prio not in VALID_PRIORITIES:
+        prio = "MEDIUM"
+
+    mode = "nlp" if str(source_mode or "").strip().lower() == "nlp" else "manual"
+    return {
+        "rule_id": str(rule_id or "").strip(),
+        "camera_id": str(camera_id or "").strip(),
+        "name": str(name or "").strip() or f"{rtype} ({camera_id})",
+        "rule_type": rtype,
+        "parameters": params,
+        "priority": prio,
+        "is_enabled": 1 if int(is_enabled) else 0,
+        "source_mode": mode,
+        "raw_instruction": str(raw_instruction or ""),
+        "zone_name": str(zone_name or ""),
+        "schedule_label": str(schedule_label or ""),
+        "desired_action": str(desired_action or "alert"),
+        "missing_fields": [],
+        "ambiguities": [],
+        "unsupported_reasons": [],
+        "validation_errors": [],
+        "invalid_zone": False,
+        "is_valid": True,
+        "operator_approved": bool(operator_approved),
+        "approved_by": str(approved_by or ""),
+        "approved_at": str(approved_at or ""),
+    }
+
+
+def validate_structured_rule(
+    rule_spec: Dict[str, Any],
+    *,
+    cameras: Optional[List[Dict[str, Any]]] = None,
+    rules: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Validate a StructuredProtectRule against configured cameras, supported classes, and parameter invariants."""
+    errors: List[str] = []
+    warnings: List[str] = []
+
+    if not isinstance(rule_spec, dict):
+        return {
+            "is_valid": False,
+            "errors": ["Rule specification must be a dictionary."],
+            "warnings": [],
+            "normalized_parameters": {},
+        }
+
+    for key in ("unsupported_reasons", "validation_errors", "ambiguities"):
+        for msg in rule_spec.get(key) or []:
+            if msg and msg not in errors:
+                errors.append(str(msg))
+
+    if rule_spec.get("invalid_zone") and not any("zone" in e.lower() or "location" in e.lower() for e in errors):
+        errors.append("Referenced zone or camera location does not match any configured camera or zone.")
+
+    for mf in rule_spec.get("missing_fields") or []:
+        msg = f"Missing required condition: {mf}"
+        if msg not in errors:
+            errors.append(msg)
+
+    rid = str(rule_spec.get("rule_id") or "").strip()
+    if not rid:
+        errors.append("Rule ID is required.")
+
+    cams = cameras if cameras is not None else get_protect_cameras()
+    cam_ids = {str(c.get("camera_id") or "") for c in cams}
+    cid = str(rule_spec.get("camera_id") or "").strip()
+    if not cid:
+        errors.append("Target camera_id is required.")
+    elif cid not in cam_ids:
+        errors.append(f"Target camera '{cid}' is not configured in protect_cameras.")
+
+    rtype = normalize_rule_type(str(rule_spec.get("rule_type") or ""))
+    if rtype not in RULE_TYPE_HELP:
+        errors.append(f"Unsupported or unknown rule_type '{rtype}'.")
+
+    prio = str(rule_spec.get("priority") or "MEDIUM").strip().upper()
+    if prio not in VALID_PRIORITIES:
+        errors.append(f"Unsupported alert priority '{prio}'.")
+
+    raw_params = rule_spec.get("parameters")
+    if not isinstance(raw_params, dict):
+        errors.append("Rule parameters must be a JSON object.")
+        norm_params: Dict[str, Any] = {}
+    else:
+        norm_params = {k: v for k, v in raw_params.items() if k != "_rule_meta"}
+
+    if rtype == "ZONE_INTRUSION":
+        if "zone_coords" not in norm_params:
+            errors.append("ZONE_INTRUSION requires 'zone_coords' with at least 3 [x, y] points.")
+        else:
+            try:
+                norm_params["zone_coords"] = _coerce_zone_coords(norm_params["zone_coords"])
+                if is_normalized_coords(norm_params["zone_coords"]):
+                    norm_params.setdefault("coord_space", "normalized")
+            except ValueError as exc:
+                errors.append(str(exc))
+        classes = [str(c).lower().strip() for c in (norm_params.get("target_classes") or []) if str(c).strip()]
+        if not classes:
+            errors.append("ZONE_INTRUSION requires at least one target_classes entry.")
+        else:
+            bad_cls = [c for c in classes if c not in SUPPORTED_OBJECT_CLASSES]
+            if bad_cls:
+                errors.append(f"Unsupported target object class(es): {', '.join(bad_cls)}.")
+            norm_params["target_classes"] = classes
+        if "dwell_sec" in norm_params:
+            try:
+                dwell = float(norm_params["dwell_sec"])
+                if dwell < 0:
+                    errors.append("dwell_sec must be >= 0.")
+                norm_params["dwell_sec"] = max(0.0, dwell)
+            except (TypeError, ValueError):
+                errors.append("dwell_sec must be numeric.")
+        if "trigger_on" in norm_params:
+            trig = str(norm_params["trigger_on"] or "").strip().lower()
+            if trig not in ("enter", "exit", "both"):
+                errors.append("ZONE_INTRUSION trigger_on must be 'enter', 'exit', or 'both'.")
+            else:
+                norm_params["trigger_on"] = trig
+
+    elif rtype == "VIRTUAL_TRIPWIRE":
+        if "line_coords" not in norm_params:
+            errors.append("VIRTUAL_TRIPWIRE requires 'line_coords' with 2 [x, y] endpoints.")
+        else:
+            try:
+                norm_params["line_coords"] = _coerce_line_coords(norm_params["line_coords"])
+                if is_normalized_coords(norm_params["line_coords"]):
+                    norm_params.setdefault("coord_space", "normalized")
+            except ValueError as exc:
+                errors.append(str(exc))
+        direction = str(norm_params.get("direction") or norm_params.get("direction_mode") or "BOTH").strip().upper()
+        if direction not in ("A_TO_B", "B_TO_A", "BOTH"):
+            errors.append(f"VIRTUAL_TRIPWIRE direction '{direction}' must be A_TO_B, B_TO_A, or BOTH.")
+        else:
+            norm_params["direction"] = direction
+        classes = [str(c).lower().strip() for c in (norm_params.get("target_classes") or []) if str(c).strip()]
+        if not classes:
+            errors.append("VIRTUAL_TRIPWIRE requires at least one target_classes entry.")
+        else:
+            bad_cls = [c for c in classes if c not in SUPPORTED_OBJECT_CLASSES]
+            if bad_cls:
+                errors.append(f"Unsupported target object class(es): {', '.join(bad_cls)}.")
+            norm_params["target_classes"] = classes
+        try:
+            cd = float(norm_params.get("cooldown_sec", 5.0))
+            if cd < 0.0:
+                errors.append("cooldown_sec must be >= 0.")
+            norm_params["cooldown_sec"] = max(0.0, cd)
+        except (TypeError, ValueError):
+            errors.append("cooldown_sec must be numeric.")
+
+    elif rtype == "DWELL_ZONE":
+        if "zone_coords" not in norm_params:
+            errors.append("DWELL_ZONE requires 'zone_coords' with at least 3 [x, y] points.")
+        else:
+            try:
+                norm_params["zone_coords"] = _coerce_zone_coords(norm_params["zone_coords"])
+                if is_normalized_coords(norm_params["zone_coords"]):
+                    norm_params.setdefault("coord_space", "normalized")
+            except ValueError as exc:
+                errors.append(str(exc))
+        classes = [str(c).lower().strip() for c in (norm_params.get("target_classes") or []) if str(c).strip()]
+        if not classes:
+            errors.append("DWELL_ZONE requires at least one target_classes entry.")
+        else:
+            bad_cls = [c for c in classes if c not in SUPPORTED_OBJECT_CLASSES]
+            if bad_cls:
+                errors.append(f"Unsupported target object class(es): {', '.join(bad_cls)}.")
+            norm_params["target_classes"] = classes
+        try:
+            dwell = float(norm_params.get("dwell_sec", 0.0))
+            if dwell <= 0.0:
+                errors.append("DWELL_ZONE requires dwell_sec > 0.0 seconds.")
+            norm_params["dwell_sec"] = max(0.0, dwell)
+        except (TypeError, ValueError):
+            errors.append("DWELL_ZONE dwell_sec must be numeric (> 0).")
+        try:
+            cd = float(norm_params.get("cooldown_sec", 5.0))
+            if cd < 0.0:
+                errors.append("cooldown_sec must be >= 0.")
+            norm_params["cooldown_sec"] = max(0.0, cd)
+        except (TypeError, ValueError):
+            errors.append("cooldown_sec must be numeric.")
+
+    elif rtype == "SCHEDULE_ENTRY":
+        try:
+            sh = int(norm_params.get("start_hour"))
+            eh = int(norm_params.get("end_hour"))
+        except (TypeError, ValueError):
+            errors.append("SCHEDULE_ENTRY requires integer start_hour and end_hour (0-23).")
+        else:
+            if not (0 <= sh <= 23 and 0 <= eh <= 23):
+                errors.append(f"Schedule hours must be in 0..23 (got {sh}..{eh}).")
+            elif sh == eh:
+                errors.append("SCHEDULE_ENTRY start_hour and end_hour cannot be identical.")
+            norm_params["start_hour"] = sh
+            norm_params["end_hour"] = eh
+
+        classes = [str(c).lower().strip() for c in (norm_params.get("target_classes") or []) if str(c).strip()]
+        if not classes:
+            errors.append("SCHEDULE_ENTRY requires at least one target_classes entry.")
+        else:
+            bad_cls = [c for c in classes if c not in SUPPORTED_OBJECT_CLASSES]
+            if bad_cls:
+                errors.append(f"Unsupported target object class(es): {', '.join(bad_cls)}.")
+            norm_params["target_classes"] = classes
+
+        if "dwell_sec" in norm_params:
+            try:
+                dwell = float(norm_params["dwell_sec"])
+                if dwell < 0:
+                    errors.append("dwell_sec must be >= 0.")
+                norm_params["dwell_sec"] = max(0.0, dwell)
+            except (TypeError, ValueError):
+                errors.append("dwell_sec must be numeric.")
+
+        if norm_params.get("zone_coords") is not None:
+            try:
+                norm_params["zone_coords"] = _coerce_zone_coords(norm_params["zone_coords"])
+            except ValueError as exc:
+                errors.append(str(exc))
+
+    elif rtype == "CROWD_SURGE":
+        try:
+            thr = int(norm_params.get("threshold", 4))
+            if thr < 2:
+                errors.append("CROWD_SURGE threshold must be at least 2 people.")
+            norm_params["threshold"] = thr
+        except (TypeError, ValueError):
+            errors.append("CROWD_SURGE threshold must be an integer >= 2.")
+
+    elif rtype == "ABANDONED_OBJECT":
+        try:
+            thr_s = float(norm_params.get("threshold_sec", 10.0))
+            if thr_s < 1.0:
+                errors.append("ABANDONED_OBJECT threshold_sec must be >= 1.0s.")
+            norm_params["threshold_sec"] = thr_s
+        except (TypeError, ValueError):
+            errors.append("ABANDONED_OBJECT threshold_sec must be numeric.")
+
+    if norm_params.get("boundary_id"):
+        bid = str(norm_params["boundary_id"]).strip()
+        if not get_protect_boundary_by_id(bid):
+            errors.append(f"Linked boundary_id '{bid}' does not exist in protect_boundaries.")
+
+    all_rules = rules if rules is not None else get_protect_rules()
+    if rid and any(str(r.get("rule_id") or "") == rid for r in all_rules):
+        warnings.append(f"Rule ID '{rid}' already exists and will be replaced.")
+
+    return {
+        "is_valid": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "normalized_parameters": norm_params,
+    }
+
+
+def activate_structured_rule(
+    rule_spec: Dict[str, Any],
+    *,
+    operator_approved: bool = False,
+    approved_by: str = "",
+    cameras: Optional[List[Dict[str, Any]]] = None,
+    rules: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Validate and persist a StructuredProtectRule. Refuses activation unless operator_approved=True."""
+    if not operator_approved:
+        raise ValueError("Operator approval is required before activating a PROTECT rule.")
+
+    validation = validate_structured_rule(rule_spec, cameras=cameras, rules=rules)
+    if not validation["is_valid"]:
+        raise ValueError("Cannot activate invalid rule: " + "; ".join(validation["errors"]))
+
+    params_to_save = dict(validation["normalized_parameters"])
+    source_mode = str(rule_spec.get("source_mode") or "manual").strip().lower()
+    actor = (approved_by or rule_spec.get("approved_by") or OPERATOR_LABEL).strip()
+    approved_ts = str(rule_spec.get("approved_at") or _now())
+
+    # Attach provenance metadata ONLY for NLP-generated rules so manual parameter JSON remains untouched.
+    if source_mode == "nlp":
+        params_to_save["_rule_meta"] = {
+            "source_mode": "nlp",
+            "raw_instruction": str(rule_spec.get("raw_instruction") or ""),
+            "zone_name": str(rule_spec.get("zone_name") or ""),
+            "schedule_label": str(rule_spec.get("schedule_label") or ""),
+            "desired_action": str(rule_spec.get("desired_action") or "alert"),
+            "operator_approved": True,
+            "approved_by": actor,
+            "approved_at": approved_ts,
+        }
+
+    rid = str(rule_spec["rule_id"]).strip()
+    cid = str(rule_spec["camera_id"]).strip()
+    rname = str(rule_spec.get("name") or rid).strip()
+    rtype = normalize_rule_type(str(rule_spec["rule_type"]))
+    prio = str(rule_spec.get("priority") or "MEDIUM").strip().upper()
+    enabled = 1 if int(rule_spec.get("is_enabled", 1)) else 0
+    params_json = json.dumps(params_to_save)
+
+    save_protect_rule(
+        rule_id=rid,
+        camera_id=cid,
+        name=rname,
+        rule_type=rtype,
+        parameters_json=params_json,
+        priority=prio,
+        is_enabled=enabled,
+    )
+    linked_bid = str(params_to_save.get("boundary_id") or "").strip()
+    if linked_bid:
+        b_row = get_protect_boundary_by_id(linked_bid)
+        if b_row is not None:
+            try:
+                save_protect_boundary(
+                    boundary_id=b_row["boundary_id"],
+                    camera_id=b_row["camera_id"],
+                    name=b_row["name"],
+                    description=b_row.get("description", ""),
+                    boundary_type=b_row["boundary_type"],
+                    geometry=b_row["geometry"],
+                    direction_mode=b_row.get("direction_mode", "BOTH"),
+                    dwell_threshold_sec=float(b_row.get("dwell_threshold_sec") or 0.0),
+                    target_classes=list(params_to_save.get("target_classes") or b_row.get("target_classes") or ["person"]),
+                    cooldown_sec=float(params_to_save.get("cooldown_sec") if params_to_save.get("cooldown_sec") is not None else b_row.get("cooldown_sec", 5.0)),
+                    priority=prio,
+                    color_hex=b_row.get("color_hex", ""),
+                    is_enabled=enabled,
+                    source_mode=b_row.get("source_mode", "manual"),
+                    rule_id=rid,
+                )
+            except Exception as exc:
+                logger.warning("Could not back-link boundary %s to rule %s: %s", linked_bid, rid, exc)
+    return {
+        "saved": True,
+        "rule_id": rid,
+        "camera_id": cid,
+        "name": rname,
+        "rule_type": rtype,
+        "priority": prio,
+        "is_enabled": enabled,
+        "source_mode": source_mode,
+        "parameters": params_to_save,
+        "parameters_json": params_json,
+        "validation": validation,
+    }
+
+
+def set_protect_rule_enabled(rule_id: str, is_enabled: bool) -> Dict[str, Any]:
+    """Enable or disable an existing rule using save_protect_rule without altering its parameters."""
+    rid = str(rule_id or "").strip()
+    existing = next((r for r in get_protect_rules() if str(r.get("rule_id") or "") == rid), None)
+    if existing is None:
+        raise ValueError(f"Rule '{rid}' not found.")
+    enabled_int = 1 if is_enabled else 0
+    save_protect_rule(
+        rule_id=rid,
+        camera_id=existing["camera_id"],
+        name=existing["name"],
+        rule_type=existing["rule_type"],
+        parameters_json=existing["parameters_json"],
+        priority=existing.get("priority", "MEDIUM"),
+        is_enabled=enabled_int,
+    )
+    return {**existing, "is_enabled": enabled_int}
+
+
+def build_rule_spec_from_boundary(
+    boundary: Dict[str, Any],
+    *,
+    rule_id: str = "",
+    priority: Optional[str] = None,
+    source_mode: str = "manual",
+) -> Dict[str, Any]:
+    """Convert a protect_boundaries record into a StructuredProtectRule ready for review & approval."""
+    btype = str(boundary.get("boundary_type") or "POLYGON_ZONE").upper()
+    bid = str(boundary.get("boundary_id") or "").strip()
+    cid = str(boundary.get("camera_id") or "").strip()
+    bname = str(boundary.get("name") or bid).strip()
+    geom = boundary.get("geometry") or []
+    classes = list(boundary.get("target_classes") or ["person"])
+    dir_mode = str(boundary.get("direction_mode") or "BOTH").upper()
+    dwell_s = float(boundary.get("dwell_threshold_sec") or 0.0)
+    cooldown = float(boundary.get("cooldown_sec") if boundary.get("cooldown_sec") is not None else 5.0)
+    prio = str(priority or boundary.get("priority") or "MEDIUM").upper()
+
+    if btype == "VIRTUAL_TRIPWIRE":
+        rtype = "VIRTUAL_TRIPWIRE"
+        rid = rule_id or f"RULE-TW-{bid[-6:].upper()}"
+        fields = {
+            "line_coords": geom,
+            "direction": dir_mode if dir_mode in ("A_TO_B", "B_TO_A", "BOTH") else "BOTH",
+            "target_classes": classes,
+            "cooldown_sec": cooldown,
+            "boundary_id": bid,
+        }
+    elif btype == "DWELL_ZONE":
+        rtype = "DWELL_ZONE"
+        rid = rule_id or f"RULE-DW-{bid[-6:].upper()}"
+        fields = {
+            "zone_coords": geom,
+            "target_classes": classes,
+            "dwell_sec": max(1.0, dwell_s if dwell_s > 0 else 10.0),
+            "cooldown_sec": cooldown,
+            "boundary_id": bid,
+        }
+    else:
+        rtype = "ZONE_INTRUSION"
+        rid = rule_id or f"RULE-ZN-{bid[-6:].upper()}"
+        trig = dir_mode.lower() if dir_mode in ("ENTER", "EXIT", "BOTH") else "enter"
+        fields = {
+            "zone_coords": geom,
+            "target_classes": classes,
+            "dwell_sec": max(0.0, dwell_s),
+            "trigger_on": trig,
+            "cooldown_sec": cooldown,
+            "boundary_id": bid,
+        }
+
+    return build_structured_rule(
+        rule_id=rid,
+        camera_id=cid,
+        name=f"{bname} ({btype.replace('_', ' ').title()})",
+        rule_type=rtype,
+        priority=prio,
+        is_enabled=1 if boundary.get("is_enabled", 1) else 0,
+        fields=fields,
+        source_mode=source_mode,
+        zone_name=bname,
+        operator_approved=False,
+    )
+
+
+def get_camera_preview_frame(
+    camera_id: str,
+    *,
+    video_path: Optional[str] = None,
+    frame_idx: int = 0,
+    alerts: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Optional[np.ndarray], str, bool]:
+    """Read-only camera preview frame from recorded video or stored alert snapshot.
+
+    Returns ``(frame_bgr_or_None, honest_source_label, is_real_frame)``.
+    """
+    if video_path and Path(str(video_path)).is_file():
+        cap = cv2.VideoCapture(str(video_path))
+        try:
+            if cap.isOpened():
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                idx = min(max(0, int(frame_idx)), max(0, total - 1)) if total > 0 else 0
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ret, frm = cap.read()
+                if ret and frm is not None:
+                    return frm, f"RECORDED / SIMULATION FRAME #{idx} from {Path(str(video_path)).name} (not live)", True
+        finally:
+            cap.release()
+
+    alt_list = alerts if alerts is not None else get_protect_alerts(camera_id=camera_id, exclude_test=True)
+    for alt in alt_list:
+        sp = str(alt.get("snapshot_path") or "")
+        if sp and Path(sp).is_file():
+            img = cv2.imread(sp)
+            if img is not None:
+                return img, f"STORED ALERT SNAPSHOT from {camera_id} (read-only)", True
+
+    return None, f"No captured frame on disk for {camera_id}; calibrated 16:9 normalized grid", False
 
 
 def _union(boxes: List[List[int]]) -> List[int]:
@@ -844,18 +1673,168 @@ def process_protect_stream_sample(
                 "is_enabled": 1,
             }]
 
+        cam_boundaries_all = get_protect_boundaries(camera_id=camera_id)
+        boundaries_by_id = {str(b.get("boundary_id") or ""): b for b in cam_boundaries_all}
+        active_overlay_boundaries = [b for b in cam_boundaries_all if int(b.get("is_enabled", 1))]
+
         frame_count = 0
         latest_health = None
         if not monitor.connected:
             monitor.mark_reconnected()
 
-        # Per-pass rule state: zone entry time per (rule, track), entries (breaches), what already fired.
+        # Per-pass rule state: specialized boundary evaluators + legacy rule state.
+        poly_evaluator = PolygonZoneEvaluator()
+        tripwire_evaluator = TripwireEvaluator()
+        dwell_evaluator = DwellZoneEvaluator()
         inside: Dict[Tuple[str, str], float] = {}
         entries: Dict[Tuple[str, str], int] = {}
         fired: set = set()
         fired_frame: set = set()
         bad_rules: set = set()
         stationary: Dict[str, Tuple[float, float, float]] = {}
+        confront_hits: Dict[str, List[float]] = {}
+
+        poly_specs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        wire_specs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        dwell_specs: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        other_rules: List[Tuple[Dict[str, Any], str, Dict[str, Any]]] = []
+
+        for rule in rules:
+            if not rule.get("is_enabled", 1):
+                continue
+            rid = str(rule.get("rule_id", "") or "")
+            raw_r_type = str(rule.get("rule_type") or "")
+            r_type = normalize_rule_type(raw_r_type)
+            try:
+                r_params = json.loads(rule.get("parameters_json", "{}") or "{}")
+                if not isinstance(r_params, dict):
+                    raise ValueError("parameters are not a JSON object")
+            except ValueError as exc:          # a malformed rule is skipped, not fatal for the pass
+                if rid not in bad_rules:
+                    bad_rules.add(rid)
+                    logger.warning("PROTECT rule %s skipped: invalid parameters (%s)", rid, exc)
+                continue
+
+            bnd_id = str(r_params.get("boundary_id") or "").strip()
+            linked_bnd: Optional[Dict[str, Any]] = None
+            if bnd_id:
+                linked_bnd = boundaries_by_id.get(bnd_id)
+                if linked_bnd is None or not int(linked_bnd.get("is_enabled", 1)):
+                    continue
+
+            if r_type == "ZONE_INTRUSION":
+                geom = (linked_bnd.get("geometry") if linked_bnd else None) or r_params.get(
+                    "zone_coords", [[50, 50], [400, 50], [400, 300], [50, 300]]
+                )
+                coord_space = "normalized" if linked_bnd else r_params.get("coord_space")
+                dir_mode = str(
+                    (linked_bnd.get("direction_mode") if linked_bnd else None)
+                    or r_params.get("direction_mode")
+                    or r_params.get("trigger_on")
+                    or "ENTER"
+                ).strip().upper()
+                if dir_mode not in ("ENTER", "EXIT", "BOTH"):
+                    dir_mode = "ENTER"
+                zname = str(
+                    (linked_bnd.get("name") if linked_bnd else None)
+                    or (r_params.get("_rule_meta", {}) if isinstance(r_params.get("_rule_meta"), dict) else {}).get("zone_name")
+                    or rule.get("name")
+                    or bnd_id
+                    or "Restricted Zone"
+                )
+                spec = {
+                    "zone_key": rid or bnd_id or zname,
+                    "boundary_id": bnd_id,
+                    "rule_id": rid,
+                    "name": zname,
+                    "geometry": geom,
+                    "coord_space": coord_space,
+                    "direction_mode": dir_mode,
+                    "target_classes": r_params.get(
+                        "target_classes",
+                        (linked_bnd.get("target_classes") if linked_bnd else None)
+                        or ["person", "car", "motorcycle", "truck", "backpack", "bicycle"],
+                    ),
+                    "dwell_sec": float(r_params.get("dwell_sec", (linked_bnd.get("dwell_threshold_sec") if linked_bnd else 0.0)) or 0.0),
+                    "cooldown_sec": float(r_params.get("cooldown_sec", (linked_bnd.get("cooldown_sec") if linked_bnd else 5.0)) or 5.0),
+                    "priority": rule.get("priority", (linked_bnd.get("priority") if linked_bnd else "MEDIUM")),
+                    "is_enabled": 1,
+                }
+                poly_specs.append((rule, spec))
+            elif r_type == "VIRTUAL_TRIPWIRE":
+                geom = (linked_bnd.get("geometry") if linked_bnd else None) or r_params.get("line_coords") or r_params.get("geometry") or []
+                coord_space = "normalized" if linked_bnd else r_params.get("coord_space")
+                dir_mode = str(
+                    (linked_bnd.get("direction_mode") if linked_bnd else None)
+                    or r_params.get("direction_mode")
+                    or r_params.get("direction")
+                    or "BOTH"
+                ).strip().upper()
+                wname = str(
+                    (linked_bnd.get("name") if linked_bnd else None)
+                    or (r_params.get("_rule_meta", {}) if isinstance(r_params.get("_rule_meta"), dict) else {}).get("zone_name")
+                    or rule.get("name")
+                    or bnd_id
+                    or "Virtual Tripwire"
+                )
+                spec = {
+                    "wire_key": rid or bnd_id or wname,
+                    "boundary_id": bnd_id,
+                    "rule_id": rid,
+                    "name": wname,
+                    "geometry": geom,
+                    "coord_space": coord_space,
+                    "direction_mode": dir_mode,
+                    "target_classes": r_params.get(
+                        "target_classes",
+                        (linked_bnd.get("target_classes") if linked_bnd else None)
+                        or ["person", "car", "motorcycle", "truck", "bicycle"],
+                    ),
+                    "cooldown_sec": float(r_params.get("cooldown_sec", (linked_bnd.get("cooldown_sec") if linked_bnd else 5.0)) or 5.0),
+                    "priority": rule.get("priority", (linked_bnd.get("priority") if linked_bnd else "HIGH")),
+                    "is_enabled": 1,
+                }
+                wire_specs.append((rule, spec))
+            elif r_type == "DWELL_ZONE":
+                geom = (linked_bnd.get("geometry") if linked_bnd else None) or r_params.get("zone_coords") or r_params.get("geometry") or []
+                coord_space = "normalized" if linked_bnd else r_params.get("coord_space")
+                dwell_thr = float(
+                    r_params.get("dwell_sec")
+                    or r_params.get("dwell_threshold_sec")
+                    or (linked_bnd.get("dwell_threshold_sec") if linked_bnd else 0.0)
+                    or 10.0
+                )
+                zname = str(
+                    (linked_bnd.get("name") if linked_bnd else None)
+                    or (r_params.get("_rule_meta", {}) if isinstance(r_params.get("_rule_meta"), dict) else {}).get("zone_name")
+                    or rule.get("name")
+                    or bnd_id
+                    or "Dwell Zone"
+                )
+                spec = {
+                    "zone_key": rid or bnd_id or zname,
+                    "boundary_id": bnd_id,
+                    "rule_id": rid,
+                    "name": zname,
+                    "geometry": geom,
+                    "coord_space": coord_space,
+                    "dwell_threshold_sec": dwell_thr,
+                    "target_classes": r_params.get(
+                        "target_classes",
+                        (linked_bnd.get("target_classes") if linked_bnd else None)
+                        or ["person", "car", "motorcycle", "bicycle", "truck", "backpack"],
+                    ),
+                    "cooldown_sec": float(r_params.get("cooldown_sec", (linked_bnd.get("cooldown_sec") if linked_bnd else 0.0)) or 0.0),
+                    "priority": rule.get("priority", (linked_bnd.get("priority") if linked_bnd else "MEDIUM")),
+                    "is_enabled": 1,
+                }
+                dwell_specs.append((rule, spec))
+            else:
+                if linked_bnd and r_type == "SCHEDULE_ENTRY" and not r_params.get("zone_coords"):
+                    r_params = dict(r_params)
+                    r_params["zone_coords"] = linked_bnd.get("geometry")
+                    r_params["coord_space"] = "normalized"
+                other_rules.append((rule, r_type, r_params))
 
         def _raise(rule, r_type, alert_title, alert_desc, det, dwell, breaches, in_zone):
             """Snapshot, optional clip, alert, local notification. Values are measured, never assumed."""
@@ -863,10 +1842,15 @@ def process_protect_stream_sample(
             if len(alerts_generated) >= MAX_ALERTS_PER_PASS:
                 suppressed += 1
                 return
-            x1, y1, x2, y2 = det["box"]
+            x1, y1, x2, y2 = [int(round(float(v))) for v in det["box"][:4]]
             conf = det.get("conf")
-            snap_path = PROTECT_SNAPSHOTS_DIR / f"ALERT_{camera_id}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
-            annotated_frame = frame.copy()
+            safe_cam = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in str(camera_id or "CAM"))
+            snap_path = PROTECT_SNAPSHOTS_DIR / f"ALERT_{safe_cam}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
+            annotated_frame = (
+                draw_boundaries_on_frame(frame, active_overlay_boundaries)
+                if active_overlay_boundaries
+                else frame.copy()
+            )
             cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), (0, 0, 255), 2)
             conf_txt = f" {conf:.2f}" if conf is not None else ""
             cv2.putText(annotated_frame, f"ALERT: {str(det['cls']).upper()}{conf_txt} [{det['track']}]",
@@ -935,6 +1919,7 @@ def process_protect_stream_sample(
             monitor.push_frame(frame, frame_count, ts=ts_sec)
             _, latest_health = monitor.pop_and_inspect()
 
+            configure_inference(model, device)
             results = model.track(frame, persist=True, device=device, verbose=False, tracker="bytetrack.yaml")
             # No detections still runs the frame-level rules (for example camera tampering).
             boxes = results[0].boxes if results and results[0].boxes is not None else []
@@ -952,34 +1937,123 @@ def process_protect_stream_sample(
                              "track": track_id})
             person_boxes = [d["box"] for d in dets if d["cls"] == "person"]
 
-            for rule in rules:
-                if not rule.get("is_enabled", 1):
-                    continue
-                r_type = rule.get("rule_type")
+            frame_h_cur, frame_w_cur = frame.shape[:2]
+            if poly_specs:
+                poly_events = poly_evaluator.evaluate(
+                    dets, [sp for _, sp in poly_specs], ts_sec, frame_w_cur, frame_h_cur
+                )
+                poly_rule_map = {str(r.get("rule_id") or ""): r for r, _ in poly_specs}
+                for ev in poly_events:
+                    ev_rule = poly_rule_map.get(str(ev.get("rule_id") or "")) or next(
+                        (r for r, sp in poly_specs if sp.get("zone_key") == ev.get("zone_key")),
+                        None,
+                    )
+                    if ev_rule is None:
+                        continue
+                    d_ev = dict(ev["det"])
+                    lid = str(ev.get("logical_track_id") or d_ev.get("track") or "Untracked")
+                    d_ev["track"] = lid
+                    cls_name = str(d_ev.get("cls") or "object")
+                    zname = str(ev.get("zone_name") or "restricted zone")
+                    trans = str(ev.get("transition") or "ENTER").upper()
+                    dwell_val = float(ev.get("dwell_sec", 0.0) or 0.0)
+                    if trans == "EXIT":
+                        breach_cnt = int(ev.get("breach_count", 1) or 1)
+                        title = f"Restricted Zone Exit ({cls_name.upper()})"
+                        desc = (
+                            f"{cls_name.title()} [Track {lid}] exited zone '{zname}' in {location} at "
+                            f"{ts_sec:.1f}s (dwell {dwell_val:.1f}s before exit; 2D image-plane anchor)."
+                        )
+                    else:
+                        breach_cnt = int(ev.get("entry_count") or ev.get("breach_count") or 1)
+                        title = f"Restricted Zone Intrusion ({cls_name.upper()})"
+                        desc = (
+                            f"{cls_name.title()} [Track {lid}] inside the restricted zone '{zname}' in {location} at "
+                            f"{ts_sec:.1f}s (measured dwell {dwell_val:.1f}s over sampled frames, entry {breach_cnt})."
+                        )
+                    _raise(ev_rule, "ZONE_INTRUSION", title, desc, d_ev, dwell_val, breach_cnt, True)
+
+            if wire_specs:
+                wire_events = tripwire_evaluator.evaluate(
+                    dets, [sp for _, sp in wire_specs], ts_sec, frame_w_cur, frame_h_cur
+                )
+                wire_rule_map = {str(r.get("rule_id") or ""): r for r, _ in wire_specs}
+                for ev in wire_events:
+                    ev_rule = wire_rule_map.get(str(ev.get("rule_id") or "")) or next(
+                        (r for r, sp in wire_specs if sp.get("wire_key") == ev.get("wire_key")),
+                        None,
+                    )
+                    if ev_rule is None:
+                        continue
+                    d_ev = dict(ev["det"])
+                    lid = str(ev.get("logical_track_id") or d_ev.get("track") or "Untracked")
+                    d_ev["track"] = lid
+                    cls_name = str(d_ev.get("cls") or "object")
+                    wname = str(ev.get("wire_name") or "virtual tripwire")
+                    obs_dir = str(ev.get("observed_direction") or "BOTH")
+                    cross_cnt = int(ev.get("crossing_count", 1) or 1)
+                    title = f"Virtual Tripwire Crossed ({cls_name.upper()} - {obs_dir})"
+                    desc = (
+                        f"{cls_name.title()} [Track {lid}] crossed tripwire '{wname}' ({obs_dir}) in {location} "
+                        f"at {ts_sec:.1f}s (crossing {cross_cnt}; 2D image-plane segment intersection)."
+                    )
+                    _raise(ev_rule, "VIRTUAL_TRIPWIRE", title, desc, d_ev, 0.0, cross_cnt, False)
+
+            if dwell_specs:
+                dwell_events = dwell_evaluator.evaluate(
+                    dets, [sp for _, sp in dwell_specs], ts_sec, frame_w_cur, frame_h_cur
+                )
+                dwell_rule_map = {str(r.get("rule_id") or ""): r for r, _ in dwell_specs}
+                for ev in dwell_events:
+                    ev_rule = dwell_rule_map.get(str(ev.get("rule_id") or "")) or next(
+                        (r for r, sp in dwell_specs if sp.get("zone_key") == ev.get("zone_key")),
+                        None,
+                    )
+                    if ev_rule is None:
+                        continue
+                    d_ev = dict(ev["det"])
+                    lid = str(ev.get("logical_track_id") or d_ev.get("track") or "Untracked")
+                    d_ev["track"] = lid
+                    cls_name = str(d_ev.get("cls") or "object")
+                    zname = str(ev.get("zone_name") or "dwell zone")
+                    dwell_val = float(ev.get("dwell_sec", 0.0) or 0.0)
+                    thr_val = float(ev.get("threshold_sec", 0.0) or 0.0)
+                    breach_cnt = int(ev.get("breach_count", 1) or 1)
+                    title = f"Dwell-Time Zone Exceeded ({cls_name.upper()})"
+                    desc = (
+                        f"{cls_name.title()} [Track {lid}] remained inside dwell zone '{zname}' for {dwell_val:.1f}s "
+                        f"(threshold {thr_val:.1f}s) in {location} at {ts_sec:.1f}s (2D image-plane anchor)."
+                    )
+                    _raise(ev_rule, "DWELL_ZONE", title, desc, d_ev, dwell_val, breach_cnt, True)
+
+            for rule, r_type, r_params in other_rules:
                 rid = rule.get("rule_id", "")
-                try:
-                    r_params = json.loads(rule.get("parameters_json", "{}") or "{}")
-                    if not isinstance(r_params, dict):
-                        raise ValueError("parameters are not a JSON object")
-                except ValueError as exc:          # a malformed rule is skipped, not fatal for the pass
-                    if rid not in bad_rules:
-                        bad_rules.add(rid)
-                        logger.warning("PROTECT rule %s skipped: invalid parameters (%s)", rid, exc)
-                    continue
                 need_dwell = float(r_params.get("dwell_sec", 0) or 0)
 
-                if r_type in ("ZONE_INTRUSION", "SCHEDULE_ENTRY"):
+                if r_type == "SCHEDULE_ENTRY":
+                    start_h = int(r_params.get("start_hour", 22))
+                    end_h = int(r_params.get("end_hour", 6))
+                    hour = datetime.now().hour
+                    sched_zone = r_params.get("zone_coords")
+                    px_sched_zone = (
+                        resolve_geometry_to_pixels(
+                            sched_zone, frame_w_cur, frame_h_cur, r_params.get("coord_space")
+                        )
+                        if isinstance(sched_zone, list) and len(sched_zone) >= 3
+                        else []
+                    )
+                    has_sched_zone = len(px_sched_zone) >= 3
+                    allowed = r_params.get("target_classes", ["person", "car"])
                     for d in dets:
                         cls_name, track_id = d["cls"], d["track"]
-                        if r_type == "ZONE_INTRUSION":
-                            zone_coords = r_params.get("zone_coords", [[50, 50], [400, 50], [400, 300], [50, 300]])
-                            allowed = r_params.get("target_classes", ["person", "car", "motorcycle", "truck", "backpack", "bicycle"])
-                            hit = cls_name in allowed and check_zone_intrusion(d["box"], zone_coords)
-                        else:
-                            start_h, end_h = r_params.get("start_hour", 22), r_params.get("end_hour", 6)
-                            hour = datetime.now().hour
-                            hit = (cls_name in r_params.get("target_classes", ["person", "car"])
-                                   and ((hour >= start_h) or (hour < end_h)))
+                        hit = (
+                            cls_name in allowed
+                            and check_after_hours(hour, start_h, end_h)
+                            and (
+                                not has_sched_zone
+                                or point_in_polygon(anchor_point_for_detection(d["box"], cls_name), px_sched_zone)
+                            )
+                        )
                         key = (rid, track_id)
                         if not hit:
                             inside.pop(key, None)
@@ -992,16 +2066,16 @@ def process_protect_stream_sample(
                             continue
                         if need_dwell > 0 and (track_id == "Untracked" or dwell < need_dwell):
                             continue                           # dwell not reached, or cannot be measured
-                        if r_type == "ZONE_INTRUSION":
-                            title = f"Restricted Zone Intrusion ({cls_name.upper()})"
-                            desc = (f"{cls_name.title()} [Track {track_id}] inside the restricted zone in {location} at "
-                                    f"{ts_sec:.1f}s (measured dwell {dwell:.1f}s over sampled frames, entry {entries[key]}).")
-                        else:
-                            title = f"Off-Hours / Night Entry ({cls_name.upper()})"
-                            desc = (f"Observed {cls_name} [Track {track_id}] during the scheduled lockdown window "
-                                    f"({r_params.get('start_hour', 22)}:00 - {r_params.get('end_hour', 6)}:00).")
+                        zone_note = ""
+                        if has_sched_zone:
+                            meta = r_params.get("_rule_meta") if isinstance(r_params.get("_rule_meta"), dict) else {}
+                            zname = str(meta.get("zone_name") or "").strip()
+                            zone_note = f" inside restricted zone '{zname}'" if zname else " inside restricted zone"
+                        title = f"Off-Hours / Night Entry ({cls_name.upper()})"
+                        desc = (f"Observed {cls_name} [Track {track_id}]{zone_note} during the scheduled window "
+                                f"({start_h:02d}:00 - {end_h:02d}:00).")
                         fired.add(key)
-                        _raise(rule, r_type, title, desc, d, dwell, entries[key], r_type == "ZONE_INTRUSION")
+                        _raise(rule, r_type, title, desc, d, dwell, entries[key], has_sched_zone)
                     continue
 
                 # Frame-level rules: each fires at most once per pass and only when configured for this camera.
@@ -1024,10 +2098,17 @@ def process_protect_stream_sample(
                 elif r_type == "CONFRONTATION":
                     close, _proximity = check_physical_confrontation(person_boxes)
                     if close:
-                        d_hit = {"cls": "person", "conf": None, "box": _union(person_boxes), "track": "Multiple"}
-                        title = "Possible Confrontation (proximity rule)"
-                        desc = (f"Two person boxes closer than 45 px at {ts_sec:.1f}s in {location}: a pixel-distance "
-                                "rule, not a recognised action; perspective overlap often triggers it.")
+                        win_sec = max(0.0, float(r_params.get("window_sec", 3.5) or 0.0))
+                        min_hits = max(1, int(r_params.get("min_consecutive", 2) or 1))
+                        recent = [t for t in confront_hits.get(rid, []) if 0.0 <= (ts_sec - t) <= win_sec]
+                        recent.append(ts_sec)
+                        confront_hits[rid] = recent
+                        if len(recent) >= min_hits:
+                            d_hit = {"cls": "person", "conf": None, "box": _union(person_boxes), "track": "Multiple"}
+                            title = "Possible Confrontation (proximity rule)"
+                            desc = (f"Scale-normalised person box overlap observed {len(recent)} times within "
+                                    f"{win_sec:.1f}s around {ts_sec:.1f}s in {location}: a proximity rule, not a "
+                                    "recognised action; perspective overlap can still trigger it.")
                 elif r_type in ("WEAPON_LIKE", "WEAPON_OBSERVATION"):
                     found, lbl = check_weapon_like_observation([d["cls"] for d in dets])
                     if found:

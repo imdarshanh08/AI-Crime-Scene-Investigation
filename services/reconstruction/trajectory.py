@@ -102,7 +102,7 @@ def _extract_trajectories(source_id: str, conf_threshold: float = 0.35,
                 if not ok or frame is None:
                     break
                 res = model.track(source=frame, persist=True, tracker="bytetrack.yaml", device=device,
-                                  imgsz=640, conf=conf_threshold, verbose=False)[0]
+                                  imgsz=Y.inference_imgsz(device), conf=conf_threshold, verbose=False)[0]
                 keep = fi % stride == 0
                 if (keep or fi in ev) and res.boxes is not None:
                     for box in res.boxes:

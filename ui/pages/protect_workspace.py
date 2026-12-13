@@ -153,15 +153,21 @@ def render() -> None:
                    "cameras (no hardware test executed).")
 
     settings = C.load_settings()
-    _render_banner(settings["alert_preferences"])
+    banner_slot = st.empty()
+    with banner_slot.container():
+        _render_banner(settings["alert_preferences"])
+    flash_slot = st.empty()
     flash = st.session_state.pop("protect_flash", None)
     if flash:
-        getattr(st, flash[0], st.info)(flash[1])
-    _render_opened_alert()
+        with flash_slot.container():
+            getattr(st, flash[0], st.info)(flash[1])
+    opened_slot = st.empty()
+    with opened_slot.container():
+        _render_opened_alert()
 
     cameras = get_protect_cameras()
     registry_summary = get_live_monitor_registry().summary()
-    t_mon, t_cfg, t_alerts, t_intel = st.tabs(AREAS, default="MONITOR")
+    t_mon, t_cfg, t_alerts, t_intel = st.tabs(AREAS, default="MONITOR", key="protect_workspace_area_tab")
     with t_mon:
         render_monitor(mode, cameras, registry_summary, settings)
     with t_cfg:

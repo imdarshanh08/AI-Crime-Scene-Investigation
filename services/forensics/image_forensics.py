@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -59,9 +60,82 @@ def extract_exif_metadata(img: Image.Image) -> Dict[str, Any]:
                 exif_out[tag_name] = val_str[:200]
             else:
                 exif_out[tag_name] = str(val)[:200]
+        # The capture timestamps (DateTimeOriginal / DateTimeDigitized) and exposure fields live in the Exif
+        # sub-IFD (0x8769), which getexif() does not flatten into IFD0; without this they were never read.
+        try:
+            sub = raw_exif.get_ifd(0x8769)
+        except Exception:
+            sub = {}
+        for tag_id, val in (sub or {}).items():
+            tag_name = ExifTags.TAGS.get(tag_id, str(tag_id))
+            if tag_name in exif_out or tag_name in ("MakerNote", "UserComment"):
+                continue
+            if isinstance(val, bytes):
+                continue
+            exif_out[tag_name] = str(val)[:200]
     except Exception as exc:
         exif_out["_exif_parse_warning"] = str(exc)
     return exif_out
+
+
+# --- EXIF Software tag classification (DF-TC09, 2026-12-05) -----------------------------------------------
+# Cameras and phones write their own firmware / OS version into the EXIF Software tag (Nikon "Ver.1.01",
+# iPhone "17.1.2", Samsung "G998BXXU4BUI4", Canon "Firmware Version 1.0.2"). That is acquisition metadata
+# and must not, on its own, raise a MODERATE indicator. A tag naming an editing or metadata-writing
+# application stays MODERATE (indicator, not proof). Anything not recognised stays MODERATE as before, so
+# an unknown processing tool is still surfaced for the examiner. The raw value is always reported. The tag
+# is self-reported and unverified in every case: a firmware-like value does not prove the file is
+# camera-original, which is why EXIF comparison and ELA remain separate checks.
+SOFTWARE_CATEGORY_EDITOR = "EDITING_APPLICATION"
+SOFTWARE_CATEGORY_FIRMWARE = "ACQUISITION_FIRMWARE"
+SOFTWARE_CATEGORY_UNRECOGNISED = "UNRECOGNISED"
+
+_EDITOR_SOFTWARE_MARKERS = (
+    "photoshop", "lightroom", "adobe", "gimp", "exiftool", "affinity", "paint.net", "paintshop", "pixelmator",
+    "snapseed", "picsart", "facetune", "canva", "luminar", "capture one", "darktable", "rawtherapee", "acdsee",
+    "corel", "krita", "photoscape", "picasa", "fotor", "imagemagick", "graphicsmagick", "xnview", "irfanview",
+    "faststone", "digikam", "photopea", "inkscape", "dxo", "polarr", "vsco", "capture nx", "nx studio",
+    "digital photo professional", "editor", "exiv2",
+    "metadata editor", "photo gallery", "windows photo",
+)
+_VERSION_ONLY_RE = re.compile(
+    r"^(?:ver(?:sion)?\.?\s*|v\s*|fw\s*|firmware\s*(?:ver(?:sion)?\.?)?\s*)?\d+(?:\.\d+){1,3}[a-z]?$",
+    re.IGNORECASE,
+)
+_PHONE_FIRMWARE_RE = re.compile(
+    r"^(?:android\s*\d+(?:\.\d+)*|ios\s*\d+(?:\.\d+)*|hdr\+\s*\d[\d.\s]*|[A-Z]\d{3,4}[A-Z]{1,3}[A-Z0-9]{4,})$", re.IGNORECASE,
+)
+_EMBEDDED_VERSION_RE = re.compile(r"\bver\.?\s*\d+(?:\.\d+)+|\bv\d+(?:\.\d+)+|\b\d+\.\d+(?:\.\d+)*\b",
+                                  re.IGNORECASE)
+
+
+def classify_software_tag(software: str, make: str = "", model: str = "") -> Dict[str, str]:
+    """Classify a raw EXIF Software value. Returns category, severity and a plain-language rationale.
+
+    Editing applications are checked first, so a vendor editor ("Nikon Capture NX-D") is never treated as firmware.
+    A firmware classification also needs a Make or Model tag, i.e. surrounding acquisition metadata."""
+    value = str(software or "").strip()
+    low = value.lower()
+    make_s, model_s = str(make or "").strip(), str(model or "").strip()
+    if not value:
+        return {"category": "", "severity": "", "rationale": ""}
+    if any(m in low for m in _EDITOR_SOFTWARE_MARKERS):
+        return {"category": SOFTWARE_CATEGORY_EDITOR, "severity": "MODERATE",
+                "rationale": "names an image editing or metadata-writing application"}
+    has_device = bool(make_s or model_s)
+    looks_firmware = bool(_VERSION_ONLY_RE.match(value) or _PHONE_FIRMWARE_RE.match(value))
+    if not looks_firmware and has_device and _EMBEDDED_VERSION_RE.search(value):
+        tokens = [t.lower() for t in (make_s.split()[:1] + [model_s]) if t and len(t) >= 3]
+        if any(t in low for t in tokens):
+            # Firmware strings are make/model words plus version numbers only; any other alphabetic word
+            # (e.g. "Canon Photo Tool 1.2") means a named tool, which stays MODERATE.
+            allowed = set(re.findall(r"[a-z]+", " ".join(tokens))) | {"ver", "version", "v", "fw", "firmware"}
+            looks_firmware = not [w for w in re.findall(r"[a-z]{2,}", low) if w not in allowed]
+    if looks_firmware and has_device:
+        return {"category": SOFTWARE_CATEGORY_FIRMWARE, "severity": "INFO",
+                "rationale": "matches a camera/phone firmware or OS version pattern alongside Make/Model tags"}
+    return {"category": SOFTWARE_CATEGORY_UNRECOGNISED, "severity": "MODERATE",
+            "rationale": "not recognised as camera/phone firmware; the examiner should identify the tool"}
 
 
 def analyze_compression_indicators(img: Image.Image, file_path: Path) -> Dict[str, Any]:
@@ -189,12 +263,43 @@ def run_image_forensic_audit(
             "severity": "INFO",
             "detail": "No EXIF metadata present (common for screenshots, messaging apps, or stripped exports).",
         })
-    software = str(exif.get("Software", "")).strip()
+    raw_software = str(exif.get("Software", ""))
+    software = raw_software.strip()
     if software:
+        sw = classify_software_tag(software, exif.get("Make", ""), exif.get("Model", ""))
+        if sw["category"] == SOFTWARE_CATEGORY_FIRMWARE:
+            sw_detail = (
+                f"EXIF Software tag '{software}' {sw['rationale']} (Make: '{exif.get('Make', '')}', "
+                f"Model: '{exif.get('Model', '')}'). Recorded as acquisition metadata (INFO). Self-reported and "
+                "unverified: it does not suggest editing on its own, and does not prove the file is camera-original."
+            )
+        elif sw["category"] == SOFTWARE_CATEGORY_EDITOR:
+            sw_detail = (
+                f"EXIF Software tag identifies processing tool: '{software}' ({sw['rationale']}). "
+                "Indicator of post-capture processing only; not proof of manipulation."
+            )
+        else:
+            sw_detail = (
+                f"EXIF Software tag identifies processing tool: '{software}' ({sw['rationale']}). "
+                "Indicator only; not proof of manipulation."
+            )
         indicators.append({
             "kind": "SOFTWARE_TAG_PRESENT",
+            "severity": sw["severity"],
+            "detail": sw_detail,
+            "software_value": raw_software,
+            "software_category": sw["category"],
+        })
+    dto, dtd = str(exif.get("DateTimeOriginal", "")).strip(), str(exif.get("DateTimeDigitized", "")).strip()
+    if dto and dtd and dto != dtd:
+        indicators.append({
+            "kind": "EXIF_TIMESTAMP_INCONSISTENT",
             "severity": "MODERATE",
-            "detail": f"EXIF Software tag identifies processing tool: '{software}'.",
+            "detail": (
+                f"EXIF DateTimeOriginal ({dto}) differs from DateTimeDigitized ({dtd}); a camera normally writes "
+                "the same capture time to both. Consistent with an edited capture date (or an unusual scanner/"
+                "camera workflow). EXIF is self-reported and editable: an indicator for review, not proof."
+            ),
         })
     if ela_res["ela_p95"] > 18.0 and ela_res["ela_max"] > 45.0:
         indicators.append({

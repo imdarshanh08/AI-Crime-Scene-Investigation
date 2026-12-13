@@ -11,7 +11,12 @@ Everything drawn comes from the spec (services/reconstruction/scene_spec.py):
 * the walk clip is played at the rate the measured floor speed requires (no foot sliding
   from a fixed-rate cycle); slow or stationary samples use the idle clip; heading follows
   the measured velocity and is held when the entity is not moving;
-* no door, pick-up, carry or turn animation is created;
+* no door, pick-up, carry or turn animation is created; narrative interactions (hit, attack
+  ...) are timeline records only and are never animated, and vehicles and people coming close
+  is never presented as a collision;
+* every vehicle is its own copy of the vehicle prop (meshes included) with its own action, so
+  one vehicle's keyframes can never drive another; only persons are drawn as human avatars,
+  objects are labelled box proxies;
 * every node carries glTF extras (trace_type, trace_id, epistemic, provenance) that the
   viewer uses for inspection and layer toggles.
 The whole evaluated scene is exported as ONE animation (glTF SCENE mode), so the viewer
@@ -387,6 +392,48 @@ class HumanTemplate:
         bpy.data.objects.remove(self.rig, do_unlink=True)
 
 
+class VehicleTemplate:
+    """prop_vehicle.glb imported once; every vehicle entity gets its own root and its own mesh copies.
+
+    The root is a new object (no animation data), so keyframes inserted on one vehicle create
+    that vehicle's own action. (Object.copy() of an animated root would share the action, which
+    made every vehicle follow every other vehicle's keyframes.)
+    """
+
+    def __init__(self, path):
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=str(path))
+        self.objs = [o for o in bpy.data.objects if o not in before]
+        for o in self.objs:
+            if o.animation_data:
+                o.animation_data_clear()
+        roots = [o for o in self.objs if o.parent is None]
+        self.root = roots[0] if len(roots) == 1 else None
+        self.top = [c for c in (self.root.children if self.root else roots)]
+
+    def instance(self, name):
+        root = link(bpy.data.objects.new(name, None))
+
+        def rec(src, parent):
+            c = src.copy()                      # mesh data shared, object (and transform) copied
+            if c.animation_data:
+                c.animation_data_clear()
+            c.name = f"{name}_{src.name.split('.')[0]}"
+            link(c)
+            c.parent = parent
+            c.matrix_parent_inverse = src.matrix_parent_inverse.copy()
+            for ch in src.children:
+                rec(ch, c)
+
+        for t in self.top:
+            rec(t, root)
+        return root
+
+    def remove(self):
+        for o in self.objs:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
 # ---------------------------------------------------------------------------
 # compile
 # ---------------------------------------------------------------------------
@@ -411,6 +458,10 @@ def compile_spec(job: dict) -> dict:
 
     # ---- environment preset (legacy / illustrative only) ----
     env = spec.get("environment", {})
+    setting = spec.get("scene_setting") or {}
+    env_label = "Illustrative preset (not from evidence)"
+    if setting.get("override"):
+        env_label += " - " + str(setting.get("override_label") or "INVESTIGATOR OVERRIDE")
     if env.get("mode") == "preset":
         slug = str(env.get("preset") or "room").lower().replace(" ", "_")
         p = BLENDER_ASSETS / f"env_{slug}.glb"
@@ -422,7 +473,8 @@ def compile_spec(job: dict) -> dict:
                 if o not in before:
                     if o.animation_data:
                         o.animation_data_clear()
-                    tag(o, "environment", o.name, "HYPOTHETICAL", "Illustrative preset (not from evidence)")
+                    tag(o, "environment", o.name, "HYPOTHETICAL", env_label, setting=setting.get("setting", ""),
+                        override=setting.get("override"))
                     if o.type == "MESH":
                         for v in o.bound_box:
                             wv = o.matrix_world @ Vector(v)
@@ -535,7 +587,7 @@ def compile_spec(job: dict) -> dict:
     tmpl = None
     if any(e.get("render") == "rigged" for e in spec.get("entities", [])) and HUMAN_GLB.is_file():
         tmpl = HumanTemplate(quality)
-    vehicle_src = None
+    vtmpl = None
     disc_mat = mat("Uncertainty", COLORS["ESTIMATED"][:3] + (1.0,), alpha=0.28, emission=0.2)
     traj_mat = mat("Trajectory", COLORS["ESTIMATED"], emission=0.6)
     obs_mat = mat("EvidenceMarker", COLORS["OBSERVED"], emission=1.2)
@@ -544,7 +596,7 @@ def compile_spec(job: dict) -> dict:
         samples = e["samples"]
         if not samples:
             continue
-        cat = e.get("presence", "OBSERVED")
+        cat = e.get("presence") or "HYPOTHETICAL"     # never default an entity to OBSERVED
         z = zone_by.get(e.get("zone_id"))
         calibrated = bool(z and z.get("calibrated"))
         dt = float(e.get("sample_dt") or 0.0)
@@ -556,34 +608,34 @@ def compile_spec(job: dict) -> dict:
         prov = {"source_id": e.get("source_id"), "track_id": e.get("track_id"), "camera_id": e.get("camera_id"),
                 "samples": len(samples), "evidence_samples": e.get("evidence_samples"),
                 "sample_source": e.get("sample_source"), "segments": e["segments"]}
-        if e.get("render") == "rigged" and tmpl:
+        if e.get("render") == "rigged" and e.get("kind") == "person" and tmpl:
             root = tmpl.instance(name)
             stats["rigged"] += 1
         elif e["kind"] == "vehicle" and (BLENDER_ASSETS / "prop_vehicle.glb").is_file():
-            if vehicle_src is None:
-                before = set(bpy.data.objects)
-                bpy.ops.import_scene.gltf(filepath=str(BLENDER_ASSETS / "prop_vehicle.glb"))
-                vehicle_src = [o for o in bpy.data.objects if o not in before and o.parent is None][0]
-                vehicle_src.animation_data_clear() if vehicle_src.animation_data else None
-                root = vehicle_src
-            else:
-                root = vehicle_src.copy()
-                link(root)
-            root.name = name
+            if vtmpl is None:
+                vtmpl = VehicleTemplate(BLENDER_ASSETS / "prop_vehicle.glb")
+            root = vtmpl.instance(name)
             stats["proxies"] += 1
-        else:
-            h = 1.7 if e["kind"] == "person" else 0.6
+            stats["vehicles"] = stats.get("vehicles", 0) + 1
+        elif e["kind"] == "person":
+            h = 1.7
             bm = bmesh.new()
             bmesh.ops.create_cone(bm, cap_ends=True, segments=16, radius1=0.22, radius2=0.18, depth=h)
             for v in bm.verts:
                 v.co.z += h / 2
             root = mesh_obj(name, bm, mat(f"Proxy_{cat}", COLORS.get(cat, COLORS["ESTIMATED"]), alpha=0.85))
             stats["proxies"] += 1
+        else:                                   # generic object: labelled box proxy, never a person shape
+            root = mesh_obj(name, box_bm(0.45, 0.45, 0.45), mat(f"ObjProxy_{cat}", COLORS.get(cat, COLORS["ESTIMATED"]),
+                                                               alpha=0.8))
+            stats["proxies"] += 1
+            stats["objects"] = stats.get("objects", 0) + 1
         tag(root, "entity", e["entity_id"], cat, e["label"], kind=e["kind"], object_class=e.get("object_class"),
             position_epistemic=e.get("position"), position_basis=e.get("position_basis"),
             appearance=e.get("appearance"), actions=e.get("actions"), mean_conf=e.get("mean_conf"),
-            render=e.get("render"), provenance=prov)
-        ring = mesh_obj(f"{name}_ring", ring_bm(0.30, 0.38, z=0.02), mat(f"Ring_{cat}", COLORS.get(cat, COLORS["OBSERVED"]), emission=1.0))
+            render=e.get("render"), provenance=prov, source_type=e.get("source_type"),
+            floor_position_valid=e.get("floor_position_valid", True))
+        ring = mesh_obj(f"{name}_ring", ring_bm(0.30, 0.38, z=0.02), mat(f"Ring_{cat}", COLORS.get(cat, COLORS["HYPOTHETICAL"]), emission=1.0))
         ring.parent = root
         tag(ring, "entity_ring", e["entity_id"], cat, e["label"])
         disc = mesh_obj(f"{name}_uncert", disc_bm(1.0, 40, 0.015), disc_mat)
@@ -599,9 +651,12 @@ def compile_spec(job: dict) -> dict:
         disc.scale = (0, 0, 0)
         disc.keyframe_insert("scale", frame=1)
         half = max(dt / 2.0, 0.5 / fps) if dt else 0.5 / fps
+        vis_scale = float(e.get("render_scale") or 1.0)       # < 1 only for labelled schematic markers
+        if vis_scale != 1.0:
+            root["size_basis"] = str(e.get("size_basis") or "not to scale")
         for i0, i1 in e["segments"]:
             f_on, f_off = frame(max(ts[i0] - half, 0)), frame(ts[i1] + half)
-            root.scale = (1, 1, 1)
+            root.scale = (vis_scale,) * 3
             root.keyframe_insert("scale", frame=f_on)
             root.scale = (HIDDEN,) * 3
             root.keyframe_insert("scale", frame=f_off)
@@ -798,6 +853,8 @@ def compile_spec(job: dict) -> dict:
 
     if tmpl:
         tmpl.remove()
+    if vtmpl:
+        vtmpl.remove()
 
     # ---- overview camera and lights (lights are for Blender stills only) ----
     if bounds:
@@ -830,6 +887,8 @@ def compile_spec(job: dict) -> dict:
     tag(meta, "meta", spec.get("recon_id", ""), "", spec.get("title", ""), spec_version=spec.get("spec_version"),
         time_basis=spec.get("time_basis"), environment=env, quality=quality, duration_s=spec.get("duration_s"),
         provenance=spec.get("provenance", {}), events=spec.get("events", [])[:400],
+        interactions=spec.get("interactions", [])[:200], scene_setting=spec.get("scene_setting", {}),
+        validation=spec.get("validation", {}),
         walk_speed_mps=round(tmpl.walk_speed, 3) if tmpl else None)
     stats["avatar_faces"] = tmpl.faces if tmpl else 0
     stats["helper_verts_removed"] = tmpl.helper_verts_removed if tmpl else 0

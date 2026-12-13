@@ -207,7 +207,7 @@ CAPABILITY_LADDER = [
 ]
 
 MODEL_CANDIDATES = [
-    ("Closed-set detection", "YOLOv8 (existing baseline)", "RF-DETR Nano, RT-DETR small, specialist detectors", "Research candidate"),
+    ("Closed-set detection", "YOLO11s at 1280 px (existing; YOLOv8n fallback)", "RF-DETR Nano, RT-DETR small, specialist detectors", "Research candidate"),
     ("Vision-language retrieval", "Colour-histogram reference search (existing)", "CLIP, SigLIP, FAISS/ANN index", "Research candidate"),
     ("Open-vocabulary detection", "—", "Grounding / open-vocabulary detectors", "Research candidate"),
     ("Tracking", "ByteTrack (existing default)", "BoT-SORT, OC-SORT and others", "Research candidate"),

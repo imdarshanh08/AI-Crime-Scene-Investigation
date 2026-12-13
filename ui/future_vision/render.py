@@ -1,10 +1,15 @@
 """HTML rendering for the Future Vision section. All text is escaped; diagrams are real HTML lists (not images)."""
 from __future__ import annotations
 
+import base64
+from functools import lru_cache
 from html import escape as e
-from typing import Dict, Iterable, List, Tuple
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from ui.future_vision.model import EVIDENCE_LABELS, PARTS, STATUSES, STEP_KINDS
+
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 STATUS_CLASS = {"Existing foundation": "existing", "Enhancement candidate": "enh", "Future proposal": "future",
                 "Research candidate": "research", "Not finalized": "nf"}
@@ -114,8 +119,43 @@ CSS = """
 .fv-ladder b.n{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;
   border:1px solid rgba(196,181,253,.6);font:700 13px 'JetBrains Mono',monospace;color:#c4b5fd}
 .fv-scn p{font-size:14px;color:#cbd5e1;margin:0 0 8px}
+.fv-proposed{display:inline-flex;align-items:center;gap:6px;font:700 10.5px 'JetBrains Mono',monospace;letter-spacing:.12em;
+  text-transform:uppercase;color:#fde68a;border:1px solid rgba(245,158,11,.55);background:rgba(245,158,11,.10);
+  padding:3px 9px;border-radius:999px;margin:0 6px 6px 0}
+.fv-evo{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:12px 0 18px}
+.fv-evo-step{border:1px solid rgba(56,189,248,.28);border-radius:10px;padding:10px 12px;background:rgba(13,23,42,.75);
+  transition:border-color .2s ease,transform .2s ease}
+.fv-evo-step:hover{border-color:rgba(20,184,166,.65);transform:translateY(-1px)}
+.fv-evo-step small{display:block;font:700 10px 'JetBrains Mono',monospace;letter-spacing:.12em;color:#14b8a6;margin-bottom:4px}
+.fv-evo-step b{font-size:12.5px;line-height:1.35;color:#f1f5f9;display:block}
+.fv-pillar-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:10px 0 18px}
+.fv-pillar-card{border:1px solid rgba(56,189,248,.26);border-top:3px solid #14b8a6;border-radius:12px;padding:14px 15px;
+  background:linear-gradient(180deg,rgba(13,23,42,.88),rgba(5,9,20,.92))}
+.fv-pillar-card .fv-pnum{font:700 11px 'JetBrains Mono',monospace;letter-spacing:.14em;color:#38bdf8;margin-bottom:4px}
+.fv-pillar-card h3{font-size:16px;margin:2px 0 6px;color:#f8fafc;font-weight:700}
+.fv-pillar-card p{font-size:13.5px;line-height:1.48;color:#cbd5e1;margin:0 0 8px}
+.fv-pillar-banner{border:1px solid rgba(20,184,166,.35);border-left:4px solid #38bdf8;border-radius:12px;
+  padding:16px 20px;margin:6px 0 14px;background:linear-gradient(90deg,rgba(13,27,51,.9),rgba(5,9,20,.9))}
+.fv-pillar-banner .fv-eyebrow{color:#14b8a6}
+.fv-pillar-banner h2{font-size:clamp(20px,2.8vw,28px);margin:4px 0 6px;color:#f8fafc;font-weight:800}
+.fv-pillar-banner p{font-size:14.5px;color:#cbd5e1;margin:0;line-height:1.55}
+.fv-split{display:grid;grid-template-columns:1.05fr 1fr;gap:18px;align-items:start;margin:10px 0 18px;
+  border:1px solid rgba(148,163,184,.2);border-radius:14px;padding:18px;background:rgba(13,23,42,.72)}
+.fv-split.fv-flag-split{border-color:rgba(56,189,248,.48);
+  background:linear-gradient(135deg,rgba(56,189,248,.12),rgba(20,184,166,.08) 45%,rgba(5,9,20,.92))}
+.fv-split-body h3{font-size:19px;margin:4px 0 6px;color:#f8fafc;font-weight:750}
+.fv-split-body p{font-size:14px;line-height:1.55;color:#cbd5e1;margin:0 0 10px}
+.fv-split-body ul{margin:0 0 8px 18px;padding:0}
+.fv-split-body li{font-size:13.5px;line-height:1.5;color:#e2e8f0;margin-bottom:3px}
+.fv-media{margin:0;border:1px solid rgba(56,189,248,.28);border-radius:12px;overflow:hidden;background:#030712;
+  box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.fv-media.flag{border-color:rgba(56,189,248,.55);box-shadow:0 12px 32px rgba(20,184,166,.16)}
+.fv-media img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#050914}
+.fv-media figcaption{padding:8px 12px;font-size:12.5px;line-height:1.42;color:#94a3b8;border-top:1px solid rgba(148,163,184,.16);
+  background:rgba(5,9,20,.88)}
+@media (max-width:900px){.fv-split{grid-template-columns:1fr}.fv-evo{grid-template-columns:1fr 1fr}}
 @media (max-width:640px){.fv-hero{padding:18px 16px}.fv-cmp{grid-template-columns:1fr}.fv-step{padding-left:46px}
-  .fv-flag{padding:18px 16px}}
+  .fv-flag{padding:18px 16px}.fv-evo{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.fv-wrap *{transition:none!important;animation:none!important}}
 </style>
 """
@@ -253,11 +293,99 @@ def foundation_html(f: Dict) -> str:
             f'<h4>Workflow</h4>{workflow_html(f["workflow"], "Workflow: " + f["name"])}</div>')
 
 
-# ---------------------------------------------------------------------------------------------------- CSEV flagship
-def flagship_html(name: str, hierarchy: str, statuses: List[str], principle: str, problem: str, scope_note: str) -> str:
-    return (f'<section class="fv-wrap fv-flag" aria-label="{e(name)}"><div class="fv-eyebrow">Flagship innovation · '
-            f'SENTINEL · ANTI-CRIME</div><h2>{e(name)}</h2><div class="fv-hier-path">{e(hierarchy)}</div>'
-            f'<div>{"".join(badge(s) for s in statuses)}</div><div class="fv-principle">“{e(principle)}”</div>'
+# ---------------------------------------------------------------------------------------------------- Assets & Pillars
+@lru_cache(maxsize=16)
+def _asset_data_uri(filename: str) -> str:
+    p = _ASSETS_DIR / filename
+    if not p.is_file():
+        return ""
+    ext = p.suffix.lower().lstrip(".") or "jpeg"
+    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def media_figure_html(filename: str, caption: str, *, alt: Optional[str] = None, flagship: bool = False) -> str:
+    uri = _asset_data_uri(filename)
+    if not uri:
+        return f'<div class="fv-wrap fv-callout nf">Visual asset pending: {e(filename)}</div>'
+    cls = "fv-media flag" if flagship else "fv-media"
+    return (f'<figure class="{cls}"><img src="{uri}" alt="{e(alt or caption)}" decoding="async">'
+            f'<figcaption>{e(caption)}</figcaption></figure>')
+
+
+def evolution_bar_html(stages: List[str]) -> str:
+    cards = "".join(
+        f'<div class="fv-evo-step"><small>STAGE 0{i}</small><b>{e(s)}</b></div>'
+        for i, s in enumerate(stages, 1)
+    )
+    return f'<div class="fv-wrap fv-evo" role="list" aria-label="TRACE-AI technology evolution">{cards}</div>'
+
+
+def pillars_overview_html(pillars: List[Dict]) -> str:
+    cards = []
+    for p in pillars:
+        chips = "".join(f"<span class='fv-chip'>{e(it)}</span>" for it in p["items"])
+        cards.append(
+            f'<article class="fv-pillar-card"><div class="fv-pnum">{e(p["num"])}</div>'
+            f'<h3>{e(p["title"])}</h3><p>{e(p["summary"])}</p>'
+            f'<div class="fv-chips">{chips}</div></article>'
+        )
+    return f'<div class="fv-wrap fv-pillar-grid">{"".join(cards)}</div>'
+
+
+def pillar_banner_html(num: str, title: str, subtitle: str, eyebrow_extra: str = "PROPOSED FUTURE DEVELOPMENT") -> str:
+    return (f'<header class="fv-wrap fv-pillar-banner"><div class="fv-eyebrow">{e(num)} · {e(eyebrow_extra)}</div>'
+            f'<h2>{e(title)}</h2><p>{e(subtitle)}</p></header>')
+
+
+def showcase_split_html(
+    title: str,
+    hierarchy: str,
+    statuses: List[str],
+    summary: str,
+    bullets: List[str],
+    image_file: str,
+    caption: str,
+    *,
+    eyebrow: str = "PROPOSED FUTURE DEVELOPMENT",
+    callout: str = "",
+    flagship: bool = False,
+    image_first: bool = False,
+) -> str:
+    status_badges = f'<span class="fv-proposed">PROPOSED FUTURE DEVELOPMENT</span>' + "".join(badge(s) for s in statuses)
+    extra = f'<div class="fv-callout nf">{e(callout)}</div>' if callout else ""
+    body = (f'<div class="fv-split-body"><div class="fv-hier-path">{e(hierarchy)}</div>'
+            f'<div class="fv-eyebrow">{e(eyebrow)}</div><h3>{e(title)}</h3><div>{status_badges}</div>'
+            f'<p>{e(summary)}</p>{ul(bullets)}{extra}</div>')
+    media = media_figure_html(image_file, caption, alt=title, flagship=flagship)
+    inner = (media + body) if image_first else (body + media)
+    cls = "fv-wrap fv-split fv-flag-split" if flagship else "fv-wrap fv-split"
+    return f'<section class="{cls}" aria-label="{e(title)}">{inner}</section>'
+
+
+# ---------------------------------------------------------------------------------------------------- Flagships
+def flagship_html(
+    name: str,
+    hierarchy: str,
+    statuses: List[str],
+    principle: str,
+    problem: str,
+    scope_note: str,
+    *,
+    eyebrow: str = "Flagship innovation · PILLAR 03 · EVIDENCE SOVEREIGNTY",
+    image_file: Optional[str] = None,
+    image_caption: str = "",
+) -> str:
+    badge_row = f'<span class="fv-proposed">PROPOSED FUTURE DEVELOPMENT</span>' + "".join(badge(s) for s in statuses)
+    header = (f'<div class="fv-eyebrow">{e(eyebrow)}</div><h2>{e(name)}</h2>'
+              f'<div class="fv-hier-path">{e(hierarchy)}</div><div>{badge_row}</div>'
+              f'<div class="fv-principle">“{e(principle)}”</div>')
+    if image_file:
+        media = media_figure_html(image_file, image_caption or name, alt=name, flagship=True)
+        grid = f'<div class="fv-split" style="border:none;padding:0;margin:10px 0 0;background:transparent"><div><p>{e(problem)}</p><div class="fv-callout nf">{e(scope_note)}</div></div>{media}</div>'
+        return f'<section class="fv-wrap fv-flag" aria-label="{e(name)}">{header}{grid}</section>'
+    return (f'<section class="fv-wrap fv-flag" aria-label="{e(name)}">{header}'
             f'<p>{e(problem)}</p><div class="fv-callout nf">{e(scope_note)}</div></section>')
 
 

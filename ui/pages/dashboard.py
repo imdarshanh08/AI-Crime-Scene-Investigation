@@ -48,8 +48,12 @@ def _integrity_audit(sources, case_id: str):
 
 
 def _iframe(html: str, height: int = 580) -> None:
-    encoded = base64.b64encode(html.encode("utf-8")).decode("ascii")
-    st.iframe(f"data:text/html;base64,{encoded}", height=height)
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=height)
+    else:
+        import streamlit.components.v1 as components
+
+        components.html(html, height=height, scrolling=False)
 
 
 def render():

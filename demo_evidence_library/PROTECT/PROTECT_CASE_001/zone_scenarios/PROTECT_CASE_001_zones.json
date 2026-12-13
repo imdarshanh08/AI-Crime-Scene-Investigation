@@ -1,0 +1,88 @@
+{
+  "case_id": "PROTECT_CASE_001",
+  "dataset": "MEVA (CC BY 4.0)",
+  "cameras": [
+    {
+      "camera_id": "MEVA-G423",
+      "file": "camera_01/MEVA_2018-03-10.11-55-00.12-00-00.school.G423.r13.avi",
+      "resolution": "1920x1072",
+      "fps": 30.0,
+      "rules": [
+        {
+          "rule_id": "RULE-MEVA-ZONE-01",
+          "rule_type": "ZONE_INTRUSION",
+          "priority": "HIGH",
+          "zone_coords": [
+            [
+              300,
+              350
+            ],
+            [
+              1600,
+              350
+            ],
+            [
+              1600,
+              1000
+            ],
+            [
+              300,
+              1000
+            ]
+          ],
+          "target_classes": [
+            "person",
+            "car",
+            "truck",
+            "backpack"
+          ],
+          "dwell_sec": 0.0
+        },
+        {
+          "rule_id": "RULE-MEVA-CROWD-01",
+          "rule_type": "CROWD_SURGE",
+          "priority": "MEDIUM",
+          "threshold": 4
+        }
+      ]
+    },
+    {
+      "camera_id": "MEVA-G424",
+      "file": "camera_02/MEVA_2018-03-10.11-55-07.12-00-07.school.G424.r13.avi",
+      "resolution": "1920x1080",
+      "fps": 30.0,
+      "rules": [
+        {
+          "rule_id": "RULE-MEVA-ZONE-02",
+          "rule_type": "ZONE_INTRUSION",
+          "priority": "HIGH",
+          "zone_coords": [
+            [
+              250,
+              300
+            ],
+            [
+              1650,
+              300
+            ],
+            [
+              1650,
+              1020
+            ],
+            [
+              250,
+              1020
+            ]
+          ],
+          "target_classes": [
+            "person",
+            "car",
+            "truck",
+            "backpack"
+          ],
+          "dwell_sec": 0.0
+        }
+      ]
+    }
+  ]
+}

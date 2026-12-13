@@ -45,6 +45,13 @@ STATUS_VARIANT = {
 }
 
 
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
 def is_recorded(mode: str) -> bool:
     return "Testing" in str(mode or "")
 
@@ -72,7 +79,7 @@ def alert_kind(a: Dict[str, Any]) -> Tuple[str, str]:
         "CONFRONTATION": "Possible confrontation (proximity rule)", "WEAPON_LIKE": "Weapon-like object candidate",
         "WEAPON_OBSERVATION": "Weapon-like object candidate", "ABANDONED_OBJECT": "Unattended object candidate",
     }
-    return labels.get(cat, cat.replace("_", " ").title() or "Rule candidate"), "YOLOv8n + ByteTrack with a PROTECT rule"
+    return labels.get(cat, cat.replace("_", " ").title() or "Rule candidate"), f"{_detector_label()} + ByteTrack with a PROTECT rule"
 
 
 def detector_score_text(a: Dict[str, Any]) -> str:

@@ -46,3 +46,17 @@
 ## 4. Final Verdict
 - **All executable software defects identified in `TRACE_AI_POST_UPGRADE_ACCEPTANCE_AUDIT.md` are resolved and verified (`54/54` tests passing, `0` DB foreign-key errors, schema v16).**
 - **Remaining non-PASS items are strictly environmental/hardware-bound** (`FIN-09: NOT EXECUTED` for physical RTSP hardware; `FIN-01`/`FIN-07`/`FIN-10: PARTIALLY VERIFIED` for interactive desktop Chrome mouse clicks).
+
+---
+
+## 5. Live Chrome Browser UI & Real-World Validation Addendum (2026-12-03)
+
+Interactive Chrome Playwright verification (against isolated `%TEMP%` databases, superseding the `2026-11-27` `DevToolsActivePort` restriction for the flows listed below) and real-world dataset evaluations recorded in [TRACE_AI_REALWORLD_TEST_LEDGER.md](TRACE_AI_REALWORLD_TEST_LEDGER.md) establish:
+
+- **Live Chrome Interactive Flows Newly Verified (`0` console/page/Streamlit errors):**
+  - `FIN-07` (`I-14` Evidence Graph): Fixed Chromium `data:text/html;base64` >2 MB blank iframe bug via `srcdoc` (`ui/pages/{evidence_graph,dashboard}.py`, `ui/views/workstation_view.py`); verified interactive Cytoscape & PyVis rendering on `17`, `123`, and `396` nodes (`3,736` edges, `3.7 MB` HTML) plus `3/3` regression tests (`tests/test_graph_iframe_regression.py`).
+  - `FIN-10` (`I-16` 3D Reconstruction & `I-15` Cross-Camera Links): Verified WebGL Evidence 3D (`662x618`) & Hybrid 3D (`978x618`) canvases, playback controls, camera presets, Provenance Inspector, and `Cross-camera links` populated (`361` proposals) & empty UI tabs (`44/44` 3D unit tests passing). `Cross-modal links` UI tab remains unverified.
+  - `FIND` (`F-01..F-07`): Verified `SHOP` disabled gate, live upload (`MOT16-13.mp4` + reference crop), `KI-21` unsupported-class refusal (`sedan`) vs exact match (`car`), `565` sightings timeline + Module 5 continuity chains + Module 6 isolated graph (`567` nodes) visual render + Module 7 case import (`INV-20261203-224502-19E8`, SHA-256 verified) + mid-run cooperative cancellation (`4 / 750` frames, `STATUS: CANCELLED`). Belongings (`backpack`/`handbag`/`suitcase`) remain unmeasured on labelled video GT.
+  - `FIN-05` (`I-05` T07 Continuity + Fix A+B): Validated on `28` `tamper_lab` clips (`20261203_231531.json`: `0/8` FP, `20/20` det/loc), `45` independent `MOT16-04/10/11` ablation clips (`FPR 0.0370`, `F1 0.8125`), and `20/20` forensics unit tests (`tests.test_forensics_core`, `tests.test_phase3b_forensics_integrity`, `tests.test_phase3b2_integrity_gaps`).
+  - `I-17` (PDF Reports & Review UI): Verified live Chrome UI `Generate PDF report` → `Download PDF report` (`40,888 B`, Sections 1–8 incl. `SEAL-20261203171853795949`) and `Approve` review workflow.
+  - `PROTECT` (`P-01..P-05`): Verified UI camera/zone setup, `ZONE_INTRUSION` + `CROWD_SURGE` on `MOT16-09`, blackout/freeze/queue-drop health checks, `SIMULATION_SANDBOX` local-only alerts (`0` external), and alert-to-case import. `ABANDONED_OBJECT` real-video stream, `CONFRONTATION` real altercation video, and `FIN-09` (`P-06` physical multi-camera RTSP hardware) remain **PARTIAL / NOT EXECUTED**. Also unexecuted via interactive Chrome UI clicks: `I-02`, `I-04`, `I-06`, `I-07`, `I-08..I-10` (Audio Priority 6), `I-11..I-13`, and `S-02` Settings/Repository interactive buttons.

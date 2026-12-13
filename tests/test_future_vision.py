@@ -15,6 +15,7 @@ from tests.helpers import TempDatabaseCase  # noqa: E402
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+from ui.future_vision import content_pillars as CP  # noqa: E402
 from ui.future_vision import content_shared as SH  # noqa: E402
 from ui.future_vision import render as R  # noqa: E402
 from ui.future_vision.content_advanced import ADVANCED  # noqa: E402
@@ -23,7 +24,9 @@ from ui.future_vision.content_safety import SAFETY  # noqa: E402
 from ui.future_vision.model import STATUSES  # noqa: E402
 
 ITEMS = ANTI_CRIME + SAFETY + ADVANCED
+ALL_PILLAR_ITEMS = ITEMS + [CP.EMBEDDED_FLAGSHIP] + CP.PILLAR_ITEMS
 NAMES = {i["name"] for i in ITEMS}
+ALL_NAMES = {i["name"] for i in ALL_PILLAR_ITEMS}
 
 REQUIRED = {
     "anti_crime": ["Neighbourhood Intelligence Network (NIN)", "Personal Asset & Vehicle Protection",
@@ -151,11 +154,24 @@ class FutureVisionPageTests(TempDatabaseCase):
     def test_page_is_registered_and_renders_all_sections(self):
         self.assertIn('"ui/pages/future_vision.py"', (ROOT / "app.py").read_text(encoding="utf-8"))
         at = self._open()
-        self.assertEqual([t.label for t in at.tabs], ["Overview", "Anti-Crime", "Safety", "Advanced Intelligence",
-                                                     "Shared Foundations", "Technology & Research", "Roadmap"])
+        self.assertEqual([t.label for t in at.tabs], [
+            "Overview",
+            "Pillar 01 · Intelligent Hardware",
+            "Pillar 02 · Distributed Intelligence",
+            "Pillar 03 · Evidence Sovereignty",
+            "Pillar 04 · Resilient & Responsible",
+            "Pillar 05 · Impact, AGRI-FIND & SENTINEL",
+            "Foundations & Research",
+            "Roadmap",
+        ])
         opens = [b for b in at.button if b.key and b.key.startswith("fv_open_")]
-        self.assertEqual(len(opens), len(ITEMS))
-        self.assertEqual({b.label for b in opens}, {f"Open: {n}" for n in NAMES})
+        self.assertEqual(len(opens), len(ALL_PILLAR_ITEMS))
+        self.assertEqual({b.label for b in opens}, {f"Open: {n}" for n in ALL_NAMES})
+        html_blobs = " ".join(el.value for el in at.get("html"))
+        self.assertGreaterEqual(html_blobs.count("<img "), 11)
+        self.assertIn("PROPOSED FUTURE DEVELOPMENT", html_blobs)
+        self.assertIn("AI-EMBEDDED INTELLIGENT CCTV", html_blobs)
+        self.assertIn("Pending Owner Brief Recovery", html_blobs)
 
     def test_search_filters_the_cards(self):
         at = self._open()

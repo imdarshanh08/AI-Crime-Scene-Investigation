@@ -112,6 +112,7 @@ FAMILY_TITLES = {
     "discontinuity": "Waveform discontinuities",
     "noise_floor": "Noise-floor changes",
     "spectral": "Spectral discontinuities",
+    "voice_consistency": "Speech-active voice & acoustic consistency",
     "digital_silence": "Digital silence (exact-zero runs)",
     "duplicate": "Duplicated segments",
     "enf": "Electrical network frequency (ENF)",
@@ -502,15 +503,115 @@ def _boundary_time(times: np.ndarray, k: int, hop_s: float) -> Tuple[float, floa
 # =========================================================================================================
 # Checks
 # =========================================================================================================
+def _valley_floor_change_points(
+    feat: Dict[str, Any],
+    nf_db: np.ndarray,
+    win_s: float = 0.55,
+    min_step_nf: float = 10.0,
+    min_step_hf: float = 12.0,
+    max_side_iqr: float = 7.0,
+    min_snr: float = 3.8,
+) -> List[Dict[str, Any]]:
+    """Detect lower-envelope (q15) floor steps across audible frames, tolerating speech syllables and impulsive spikes."""
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    valid = feat["rms_db"] > SILENT_DBFS
+    if int(valid.sum()) < 72:
+        return []
+    times = feat["times"][valid]
+    centres = (feat["band_edges_hz"][:-1] + feat["band_edges_hz"][1:]) / 2.0
+    sel_hi = (centres >= 1500.0) & (centres <= min(7500.0, float(feat["band_edges_hz"][-1])))
+    nf_v = np.clip(nf_db[valid], -95.0, 0.0)
+    hf_v = (
+        np.clip(np.median(feat["band_db"][valid][:, sel_hi], axis=1), -95.0, 0.0)
+        if sel_hi.sum() >= 4
+        else nf_v
+    )
+    w = max(12, int(round(win_s / feat["hop_s"])))
+    if len(nf_v) < 2 * w + 2:
+        return []
+
+    sw_nf = sliding_window_view(nf_v, w)
+    q15_nf = np.percentile(sw_nf, 15, axis=1)
+    iqr_nf = np.percentile(sw_nf, 35, axis=1) - np.percentile(sw_nf, 10, axis=1)
+
+    sw_hf = sliding_window_view(hf_v, w)
+    q15_hf = np.percentile(sw_hf, 15, axis=1)
+    iqr_hf = np.percentile(sw_hf, 35, axis=1) - np.percentile(sw_hf, 10, axis=1)
+
+    idx = np.arange(w, len(q15_nf) - w)
+    if len(idx) == 0:
+        return []
+    st_nf = q15_nf[idx] - q15_nf[idx - w]
+    st_hf = q15_hf[idx] - q15_hf[idx - w]
+    side_iqr_nf = np.maximum(iqr_nf[idx], iqr_nf[idx - w])
+    side_iqr_hf = np.maximum(iqr_hf[idx], iqr_hf[idx - w])
+    snr_nf = np.abs(st_nf) / np.maximum(side_iqr_nf, 2.5)
+    snr_hf = np.abs(st_hf) / np.maximum(side_iqr_hf, 2.5)
+
+    ok_nf = (np.abs(st_nf) >= min_step_nf) & (side_iqr_nf <= max_side_iqr) & (snr_nf >= min_snr)
+    ok_hf = (np.abs(st_hf) >= min_step_hf) & (side_iqr_hf <= max_side_iqr) & (snr_hf >= min_snr)
+    cand = ok_nf | ok_hf
+    score = np.where(ok_hf & (~ok_nf | (snr_hf >= snr_nf)), np.abs(st_hf), np.abs(st_nf))
+
+    taken: List[int] = []
+    out: List[Dict[str, Any]] = []
+    for j in np.argsort(-score):
+        if not cand[j]:
+            continue
+        k0 = int(idx[j])
+        if any(abs(k0 - u) < int(round(0.9 / feat["hop_s"])) for u in taken):
+            continue
+        use_hf = bool(ok_hf[j] and (not ok_nf[j] or snr_hf[j] >= snr_nf[j]))
+        series = hf_v if use_hf else nf_v
+        raw_step = float(st_hf[j] if use_hf else st_nf[j])
+        iqr_used = float(side_iqr_hf[j] if use_hf else side_iqr_nf[j])
+        snr_used = float(snr_hf[j] if use_hf else snr_nf[j])
+        k_ref = _refine_split(series, max(0, k0 - w // 2), min(len(series), k0 + w // 2))
+        s4 = float(
+            np.percentile(series[k_ref: min(len(series), k_ref + 6)], 20)
+            - np.percentile(series[max(0, k_ref - 6): k_ref], 20)
+        )
+        if abs(s4) < 0.35 * abs(raw_step):
+            continue
+        taken.append(k0)
+        t_pt = float(times[min(max(k_ref, 0), len(times) - 1)])
+        both_bands = bool(abs(st_nf[j]) >= 12.0 and abs(st_hf[j]) >= 12.0 and np.sign(st_nf[j]) == np.sign(st_hf[j]))
+        # Measure upper-band flatness change at the exact boundary so vocal bursts are not over-graded as noise injection
+        flat_delta = 0.0
+        if sel_hi.sum() >= 6:
+            hi_win = feat["band_db"][valid][:, sel_hi]
+            p_win = 10.0 ** (np.clip(hi_win, -95.0, 10.0) / 10.0)
+            fl_all = (np.exp(np.mean(np.log(p_win), axis=1)) / (np.mean(p_win, axis=1) + 1e-18)).astype(np.float32)
+            fl_l = float(np.percentile(fl_all[max(0, k_ref - w): k_ref], 25)) if k_ref > 0 else 0.0
+            fl_r = float(np.percentile(fl_all[k_ref: min(len(fl_all), k_ref + w)], 25)) if k_ref < len(fl_all) else 0.0
+            flat_delta = fl_r - fl_l
+        out.append({
+            "t": t_pt,
+            "step": raw_step,
+            "mid_step": float(st_nf[j]),
+            "high_step": float(st_hf[j]),
+            "both_bands": both_bands,
+            "flat_delta": round(float(flat_delta), 3),
+            "side_iqr": iqr_used,
+            "snr": snr_used,
+            "band": "broadband (0.1-7.5 kHz)" if both_bands else ("high-band (1.5-7.5 kHz)" if use_hf else "mid-band (0.1-4 kHz)"),
+        })
+    return sorted(out, key=lambda c: c["t"])
+
+
 def check_noise_floor(feat: Dict[str, Any], nonspeech: np.ndarray, nf_db: np.ndarray,
                       vad_available: bool) -> Dict[str, Any]:
     method = ("Per 32 ms frame (16 ms hop) the noise floor is the median band level of 64 linear bands, taken "
               "between 100 Hz and half the recording's cut-off (at least 1 kHz), so tonal hum and single tones barely "
               "move it and a change of bandwidth is left to the spectral check. Speech frames "
               "(Silero VAD, padded 0.1 s) are removed; a change point is an abrupt step between the rolling medians "
-              f"of {CHANGE_WIN_S} s on each side, with both sides steady.")
+              f"of {CHANGE_WIN_S} s on each side, with both sides steady. In addition, an adaptive 15th-percentile "
+              "lower-envelope floor scan (0.55 s windows) checks between-syllable and inter-impulse valleys when "
+              "speech is continuous or sound events are impulsive.")
     thresholds = {"min_step_db": NF_STEP_DB, "robust_z": NF_Z, "max_side_mad_db": STEADY_MAD_DB,
-                  "abrupt_share_within_3_frames": ABRUPT_SHARE, "window_s": CHANGE_WIN_S}
+                  "abrupt_share_within_3_frames": ABRUPT_SHARE, "window_s": CHANGE_WIN_S,
+                  "valley_min_step_db": 10.0, "valley_max_side_iqr_db": 7.0}
     lim = ["A real change of environment (a fan, engine or air-conditioning switching on/off, a door opening) "
            "produces the same step; one uncorroborated step is not an editing indicator on its own.",
            f"Segments shorter than about {CHANGE_WIN_S} s between two boundaries are not resolved."]
@@ -520,45 +621,142 @@ def check_noise_floor(feat: Dict[str, Any], nonspeech: np.ndarray, nf_db: np.nda
     if not vad_available:
         lim.append("Voice-activity detection was unavailable, so speech was not excluded; findings are downgraded "
                    "to weak.")
-    if len(y) < 2 * w + 1:
+
+    findings: List[Dict[str, Any]] = []
+    if len(y) >= 2 * w + 1:
+        cps = _scalar_change_points(y, w, NF_STEP_DB, NF_Z, STEADY_MAD_DB, ABRUPT_SHARE)
+        for c in cps:
+            t0, t1, across = _boundary_time(times, c["index"], feat["hop_s"])
+            findings.append(_finding(
+                "noise_floor", "NOISE_FLOOR_STEP", MODERATE if vad_available else WEAK,
+                f"Noise floor steps {c['step']:+.1f} dB ({c['left']:.1f} -> {c['right']:.1f} dB) between two steady "
+                f"stretches at {t0:.2f} s" + (f"-{t1:.2f} s (boundary inside a speech region)" if across else "")
+                + ". Consistent with material from different recordings joined here, or a real change of environment.",
+                t_start=t0, t_end=t1, metric_name="step_db", metric_value=c["step"], threshold=NF_STEP_DB,
+                robust_z=_r(c["z"], 1)))
+
+    # Adaptive lower-envelope valley floor scan (covers continuous speech & impulsive sounds)
+    valley_cps = _valley_floor_change_points(feat, nf_db)
+    all_times = feat["times"]
+    for vc in valley_cps:
+        vt = vc["t"]
+        if any(abs(float(f["t_start"] or -99.0) - vt) <= 0.55 for f in findings):
+            continue
+        ti = int(np.searchsorted(all_times, vt))
+        hw = max(12, int(round(0.55 / feat["hop_s"])))
+        left_ns = float(np.mean(nonspeech[max(0, ti - hw): ti])) if ti > 0 else 1.0
+        right_ns = float(np.mean(nonspeech[ti: min(len(nonspeech), ti + hw)])) if ti < len(nonspeech) else 1.0
+        in_speech = vad_available and (left_ns < 0.65 or right_ns < 0.65)
+        if in_speech:
+            findings.append(_finding(
+                "noise_floor", "SPEECH_ACTIVE_FLOOR_STEP", WEAK,
+                f"Between-syllable noise floor ({vc['band']}) shifts {vc['step']:+.1f} dB at {vt:.2f} s during "
+                "speech-active audio (local valley SNR {:.1f}). Requires corroboration from waveform or spectral "
+                "indicators before escalating.".format(vc["snr"]),
+                t_start=vt, t_end=vt, metric_name="valley_step_db", metric_value=round(vc["step"], 2),
+                threshold=10.0, valley_snr=_r(vc["snr"], 1)))
+        else:
+            has_flat_texture = abs(float(vc.get("flat_delta", 0.0))) >= 0.25
+            strength = (
+                MODERATE
+                if (vc.get("both_bands") and has_flat_texture and abs(vc["step"]) >= 14.0 and vc["snr"] >= 4.2 and vc["side_iqr"] <= 6.5)
+                else WEAK
+            )
+            findings.append(_finding(
+                "noise_floor", "LOCALIZED_NOISE_FLOOR_SHIFT", strength,
+                f"Inter-impulse noise floor ({vc['band']}) shifts {vc['step']:+.1f} dB at {vt:.2f} s "
+                f"(valley IQR {vc['side_iqr']:.1f} dB, local SNR {vc['snr']:.1f}, flatness Δ {vc.get('flat_delta', 0.0):+.2f}). "
+                "Consistent with localized noise addition/removal or an acoustic environment step.",
+                t_start=vt, t_end=vt, metric_name="valley_step_db", metric_value=round(vc["step"], 2),
+                threshold=14.0 if strength == MODERATE else 10.0, valley_snr=_r(vc["snr"], 1),
+                flatness_delta=vc.get("flat_delta", 0.0)))
+
+    findings.sort(key=lambda f: f["t_start"] or 0.0)
+    if len(y) < 2 * w + 1 and not findings:
         return _check("noise_floor", INCONCLUSIVE, method,
                       {"non_speech_frames": int(len(y)), "needed": 2 * w + 1}, [], lim,
-                      "Too little non-speech audio to measure the noise floor.", thresholds)
-    cps = _scalar_change_points(y, w, NF_STEP_DB, NF_Z, STEADY_MAD_DB, ABRUPT_SHARE)
-    findings = []
-    for c in cps:
-        t0, t1, across = _boundary_time(times, c["index"], feat["hop_s"])
-        findings.append(_finding(
-            "noise_floor", "NOISE_FLOOR_STEP", MODERATE if vad_available else WEAK,
-            f"Noise floor steps {c['step']:+.1f} dB ({c['left']:.1f} -> {c['right']:.1f} dB) between two steady "
-            f"stretches at {t0:.2f} s" + (f"-{t1:.2f} s (boundary inside a speech region)" if across else "")
-            + ". Consistent with material from different recordings joined here, or a real change of environment.",
-            t_start=t0, t_end=t1, metric_name="step_db", metric_value=c["step"], threshold=NF_STEP_DB,
-            robust_z=_r(c["z"], 1)))
+                      "Too little non-speech audio to measure the noise floor cleanly.", thresholds)
+
+    ref_y = y if len(y) > 0 else nf_db[feat["rms_db"] > SILENT_DBFS]
     meas = {"non_speech_frames": int(len(y)), "non_speech_s": round(len(y) * feat["hop_s"], 2),
-            "noise_floor_median_db": _r(float(np.median(y)), 1),
-            "noise_floor_p10_p90_db": [_r(float(np.percentile(y, 10)), 1), _r(float(np.percentile(y, 90)), 1)],
+            "noise_floor_median_db": _r(float(np.median(ref_y)), 1) if len(ref_y) else None,
+            "noise_floor_p10_p90_db": ([_r(float(np.percentile(ref_y, 10)), 1), _r(float(np.percentile(ref_y, 90)), 1)]
+                                       if len(ref_y) else []),
             "change_points": len(findings)}
     return _check("noise_floor", COMPLETED, method, meas, findings, lim,
-                  f"{len(findings)} abrupt noise-floor change(s) in {meas['non_speech_s']} s of non-speech audio.",
+                  f"{len(findings)} abrupt noise-floor change(s) ({meas['non_speech_s']} s non-speech + valley scan).",
                   thresholds)
+
+
+def _spectral_flatness_steps(feat: Dict[str, Any], win_s: float = 0.55,
+                             min_step: float = 0.35, max_iqr: float = 0.25) -> List[Dict[str, Any]]:
+    """Detect localized Wiener spectral-flatness shifts in upper frequencies (1.5-7.5 kHz) across audible frames."""
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    centres = (feat["band_edges_hz"][:-1] + feat["band_edges_hz"][1:]) / 2.0
+    nyq = float(feat["band_edges_hz"][-1])
+    if nyq < 4500.0:
+        return []
+    sel_hi = (centres >= 1500.0) & (centres <= min(7500.0, nyq))
+    if sel_hi.sum() < 6:
+        return []
+    valid = feat["rms_db"] > SILENT_DBFS
+    if int(valid.sum()) < 72:
+        return []
+    band_hi = feat["band_db"][valid][:, sel_hi]
+    p_hi = 10.0 ** (np.clip(band_hi, -95.0, 10.0) / 10.0)
+    flat = (np.exp(np.mean(np.log(p_hi), axis=1)) / (np.mean(p_hi, axis=1) + 1e-18)).astype(np.float32)
+    times = feat["times"][valid]
+    w = max(12, int(round(win_s / feat["hop_s"])))
+    if len(flat) < 2 * w + 2:
+        return []
+    sw = sliding_window_view(flat, w)
+    q25 = np.percentile(sw, 25, axis=1)
+    iqr = np.percentile(sw, 75, axis=1) - np.percentile(sw, 25, axis=1)
+    idx = np.arange(w, len(q25) - w)
+    if len(idx) == 0:
+        return []
+    step = q25[idx] - q25[idx - w]
+    side_iqr = np.maximum(iqr[idx], iqr[idx - w])
+    cand = (np.abs(step) >= min_step) & (side_iqr <= max_iqr)
+    taken: List[int] = []
+    out: List[Dict[str, Any]] = []
+    for j in np.argsort(-np.abs(step)):
+        if not cand[j]:
+            continue
+        k0 = int(idx[j])
+        if any(abs(k0 - u) < int(round(0.9 / feat["hop_s"])) for u in taken):
+            continue
+        k_ref = _refine_split(flat, max(0, k0 - w // 2), min(len(flat), k0 + w // 2))
+        s_span = max(8, w // 3)
+        s4 = float(
+            np.percentile(flat[k_ref: min(len(flat), k_ref + s_span)], 30)
+            - np.percentile(flat[max(0, k_ref - s_span): k_ref], 30)
+        )
+        if abs(s4) < 0.25 * abs(float(step[j])):
+            continue
+        taken.append(k0)
+        out.append({
+            "t": float(times[min(max(k_ref, 0), len(times) - 1)]),
+            "step": float(step[j]),
+            "left": float(q25[idx[j] - w]),
+            "right": float(q25[idx[j]]),
+        })
+    return sorted(out, key=lambda c: c["t"])
 
 
 def check_spectral(feat: Dict[str, Any], nonspeech: np.ndarray, nf_db: np.ndarray, band_sel: np.ndarray,
                    cutoff_hz: np.ndarray, global_cutoff: float, codec: str) -> Dict[str, Any]:
     from numpy.lib.stride_tricks import sliding_window_view
 
-    method = ("Two measurements on non-speech frames: (a) spectral shape - band levels minus the frame's noise floor "
-              f"(level-normalised, so a pure loudness change does not count); the mean absolute difference between "
-              f"the per-band medians of {CHANGE_WIN_S} s before and after each frame, with a robust z-score; "
-              f"(b) band limit - per frame the highest filter edge (a plateau falling at least {BAND_DROP_DB:.0f} dB "
-              "to a flat floor up to Nyquist; Nyquist when there is no edge); an abrupt step of the rolling median "
-              "cut-off between steady stretches suggests material with a different bandwidth (device, codec or "
-              "sample rate).")
+    method = ("Three measurements: (a) background spectral shape on non-speech frames; (b) upper band-limit "
+              "transitions on non-speech frames; (c) localized Wiener spectral-flatness (1.5-7.5 kHz) steps on all "
+              "audible frames to spot localized broadband noise injection or studio-vs-room timbre jumps.")
     thresholds = {"shape_mean_abs_db": SHAPE_DIFF_DB, "shape_robust_z": SHAPE_Z,
                   "band_limit_min_step_hz": BAND_MIN_STEP_HZ, "band_limit_relative_step": BAND_REL_STEP,
                   "band_limit_window_s": BAND_WIN_S, "band_edge_drop_db": BAND_DROP_DB,
-                  "level_coupled_db": LEVEL_COUPLED_DB, "window_s": CHANGE_WIN_S}
+                  "level_coupled_db": LEVEL_COUPLED_DB, "window_s": CHANGE_WIN_S,
+                  "flatness_step_min": 0.35}
     adaptive = codec in ADAPTIVE_BANDWIDTH_CODECS
     lim = ["Sound events with their own spectrum (a door, a passing vehicle) also change the spectral shape; a "
            "spectral change point alone is weak.",
@@ -570,77 +768,96 @@ def check_spectral(feat: Dict[str, Any], nonspeech: np.ndarray, nf_db: np.ndarra
     keep = nonspeech & (feat["rms_db"] > SILENT_DBFS)
     times = feat["times"][keep]
     w = max(3, int(round(CHANGE_WIN_S / feat["hop_s"])))
-    if keep.sum() < 2 * w + 1 or band_sel.sum() < 4:
+    findings: List[Dict[str, Any]] = []
+    dist = np.zeros(1, dtype=np.float32)
+    cut = cutoff_hz[keep].astype(np.float64) if keep.any() else cutoff_hz[:1].astype(np.float64)
+    has_nonspeech = keep.sum() >= 2 * w + 1 and band_sel.sum() >= 4
+    if has_nonspeech:
+        # (a) spectral shape
+        shape = feat["band_db"][keep][:, band_sel] - nf_db[keep][:, None]
+        sw = sliding_window_view(shape, w, axis=0)
+        med = np.empty((sw.shape[0], sw.shape[1]), np.float32)
+        for a in range(0, sw.shape[0], 2048):
+            med[a:a + 2048] = np.median(sw[a:a + 2048], axis=2)
+        n = len(shape)
+        t_idx = np.arange(w, n - w + 1)
+        diff = med[t_idx] - med[t_idx - w]
+        dist = np.mean(np.abs(diff), axis=1)
+        spread = 1.4826 * float(np.median(np.abs(dist - np.median(dist))))
+        z = (dist - np.median(dist)) / max(spread, 1e-6)
+        cand = (dist >= SHAPE_DIFF_DB) & (z >= SHAPE_Z)
+        taken: List[int] = []
+        for j in np.argsort(-dist):
+            if not cand[j]:
+                continue
+            t = int(t_idx[j])
+            if any(abs(t - u) < 2 * w for u in taken):
+                continue
+            taken.append(t)
+            direction = diff[j] / (np.linalg.norm(diff[j]) + 1e-9)
+            proj = shape @ direction
+            k = _refine_split(proj, max(0, t - w), min(n, t + w))
+            t0, t1, across = _boundary_time(times, k, feat["hop_s"])
+            findings.append(_finding(
+                "spectral", "SPECTRAL_SHAPE_CHANGE", WEAK,
+                f"Spectral shape of the background changes abruptly at {t0:.2f} s (mean {dist[j]:.1f} dB per band, "
+                f"robust z {z[j]:.0f}). Consistent with a join of different material, or with a sound event.",
+                t_start=t0, t_end=t1, metric_name="mean_abs_band_change_db", metric_value=float(dist[j]),
+                threshold=SHAPE_DIFF_DB, robust_z=_r(float(z[j]), 1)))
+        # (b) band limit
+        band_w = float(feat["band_edges_hz"][1])
+
+        def min_step(lv, rv):
+            return max(BAND_MIN_STEP_HZ, BAND_REL_STEP * max(lv, rv))
+
+        wb = max(3, int(round(BAND_WIN_S / feat["hop_s"])))
+        bl = _scalar_change_points(cut, wb, min_step, 0.0, 1.5 * band_w, ABRUPT_SHARE)
+        nf_k = nf_db[keep]
+        for c in bl:
+            k = c["index"]
+            t0, t1, across = _boundary_time(times, k, feat["hop_s"])
+            level_step = float(np.median(nf_k[k:k + wb]) - np.median(nf_k[max(0, k - wb):k]))
+            coupled = abs(level_step) >= LEVEL_COUPLED_DB and np.sign(level_step) == np.sign(c["step"])
+            strength = WEAK if (adaptive or coupled) else MODERATE
+            why = (" or with the codec's adaptive bandwidth." if adaptive else
+                   f"; here the bandwidth moves with the level ({level_step:+.1f} dB), which perceptual codecs (including "
+                   "audio that was once MP3/AAC) and loud sounds rising above the floor also produce, so this is weak."
+                   if coupled else ".")
+            findings.append(_finding(
+                "spectral", "BAND_LIMIT_CHANGE", strength,
+                f"Upper band limit of the background changes from about {c['left']:.0f} Hz to {c['right']:.0f} Hz at "
+                f"{t0:.2f} s, between two steady stretches. A recording made by one device and codec normally keeps "
+                "its bandwidth; consistent with joined material of different origin" + why,
+                t_start=t0, t_end=t1, metric_name="cutoff_step_hz", metric_value=c["step"],
+                threshold=min_step(c["left"], c["right"]), level_step_db=_r(level_step, 1)))
+
+    # (c) Spectral flatness shift across audible frames (supports continuous speech & short impulsive audio)
+    for fc in _spectral_flatness_steps(feat):
+        if any(abs(float(f["t_start"] or -99.0) - fc["t"]) <= 0.45 for f in findings):
+            continue
+        findings.append(_finding(
+            "spectral", "SPECTRAL_FLATNESS_SHIFT", WEAK,
+            f"Upper-band spectral flatness shifts {fc['step']:+.2f} ({fc['left']:.2f} -> {fc['right']:.2f}) at "
+            f"{fc['t']:.2f} s. Consistent with a localized noise texture change or cross-source join; weak alone and "
+            "requires corroboration.",
+            t_start=fc["t"], t_end=fc["t"], metric_name="flatness_step", metric_value=round(fc["step"], 3),
+            threshold=0.35))
+
+    if not has_nonspeech and not findings:
         return _check("spectral", INCONCLUSIVE, method, {"non_speech_frames": int(keep.sum())}, [], lim,
                       "Too little non-speech audio for spectral change analysis.", thresholds)
-    findings: List[Dict[str, Any]] = []
-    # (a) spectral shape
-    shape = feat["band_db"][keep][:, band_sel] - nf_db[keep][:, None]
-    sw = sliding_window_view(shape, w, axis=0)                    # (n-w+1, bands, w), a view
-    med = np.empty((sw.shape[0], sw.shape[1]), np.float32)
-    for a in range(0, sw.shape[0], 2048):                         # chunked: bounded memory on long recordings
-        med[a:a + 2048] = np.median(sw[a:a + 2048], axis=2)
-    n = len(shape)
-    t_idx = np.arange(w, n - w + 1)
-    diff = med[t_idx] - med[t_idx - w]
-    dist = np.mean(np.abs(diff), axis=1)
-    spread = 1.4826 * float(np.median(np.abs(dist - np.median(dist))))
-    z = (dist - np.median(dist)) / max(spread, 1e-6)
-    cand = (dist >= SHAPE_DIFF_DB) & (z >= SHAPE_Z)
-    taken: List[int] = []
-    for j in np.argsort(-dist):
-        if not cand[j]:
-            continue
-        t = int(t_idx[j])
-        if any(abs(t - u) < 2 * w for u in taken):               # the median plateau spans up to w each side
-            continue
-        taken.append(t)
-        direction = diff[j] / (np.linalg.norm(diff[j]) + 1e-9)
-        proj = shape @ direction
-        k = _refine_split(proj, max(0, t - w), min(n, t + w))
-        t0, t1, across = _boundary_time(times, k, feat["hop_s"])
-        findings.append(_finding(
-            "spectral", "SPECTRAL_SHAPE_CHANGE", WEAK,
-            f"Spectral shape of the background changes abruptly at {t0:.2f} s (mean {dist[j]:.1f} dB per band, "
-            f"robust z {z[j]:.0f}). Consistent with a join of different material, or with a sound event.",
-            t_start=t0, t_end=t1, metric_name="mean_abs_band_change_db", metric_value=float(dist[j]),
-            threshold=SHAPE_DIFF_DB, robust_z=_r(float(z[j]), 1)))
-    # (b) band limit
-    cut = cutoff_hz[keep].astype(np.float64)
-    band_w = float(feat["band_edges_hz"][1])
 
-    def min_step(lv, rv):
-        return max(BAND_MIN_STEP_HZ, BAND_REL_STEP * max(lv, rv))
-
-    wb = max(3, int(round(BAND_WIN_S / feat["hop_s"])))
-    bl = _scalar_change_points(cut, wb, min_step, 0.0, 1.5 * band_w, ABRUPT_SHARE)
-    nf_k = nf_db[keep]
-    for c in bl:
-        k = c["index"]
-        t0, t1, across = _boundary_time(times, k, feat["hop_s"])
-        level_step = float(np.median(nf_k[k:k + wb]) - np.median(nf_k[max(0, k - wb):k]))
-        coupled = abs(level_step) >= LEVEL_COUPLED_DB and np.sign(level_step) == np.sign(c["step"])
-        strength = WEAK if (adaptive or coupled) else MODERATE
-        why = (" or with the codec's adaptive bandwidth." if adaptive else
-               f"; here the bandwidth moves with the level ({level_step:+.1f} dB), which perceptual codecs (including "
-               "audio that was once MP3/AAC) and loud sounds rising above the floor also produce, so this is weak."
-               if coupled else ".")
-        findings.append(_finding(
-            "spectral", "BAND_LIMIT_CHANGE", strength,
-            f"Upper band limit of the background changes from about {c['left']:.0f} Hz to {c['right']:.0f} Hz at "
-            f"{t0:.2f} s, between two steady stretches. A recording made by one device and codec normally keeps "
-            "its bandwidth; consistent with joined material of different origin" + why,
-            t_start=t0, t_end=t1, metric_name="cutoff_step_hz", metric_value=c["step"],
-            threshold=min_step(c["left"], c["right"]), level_step_db=_r(level_step, 1)))
     findings.sort(key=lambda f: f["t_start"] or 0)
     meas = {"non_speech_frames": int(keep.sum()), "recording_cutoff_hz": _r(global_cutoff, 0),
             "cutoff_p10_p90_hz": [_r(float(np.percentile(cut, 10)), 0), _r(float(np.percentile(cut, 90)), 0)],
-            "shape_change_median_db": _r(float(np.median(dist)), 2), "shape_changes":
-                sum(f["kind"] == "SPECTRAL_SHAPE_CHANGE" for f in findings),
-            "band_limit_changes": sum(f["kind"] == "BAND_LIMIT_CHANGE" for f in findings)}
+            "shape_change_median_db": _r(float(np.median(dist)), 2),
+            "shape_changes": sum(f["kind"] == "SPECTRAL_SHAPE_CHANGE" for f in findings),
+            "band_limit_changes": sum(f["kind"] == "BAND_LIMIT_CHANGE" for f in findings),
+            "flatness_changes": sum(f["kind"] == "SPECTRAL_FLATNESS_SHIFT" for f in findings)}
     return _check("spectral", COMPLETED, method, meas, findings, lim,
                   f"Background band limit about {meas['recording_cutoff_hz']} Hz; {meas['shape_changes']} spectral "
-                  f"shape change(s), {meas['band_limit_changes']} band-limit change(s).", thresholds)
+                  f"shape, {meas['band_limit_changes']} band-limit, {meas['flatness_changes']} flatness change(s).",
+                  thresholds)
 
 
 def check_discontinuities(x: np.ndarray, sr: int) -> Dict[str, Any]:
@@ -1002,6 +1219,102 @@ def check_duplicates(x: np.ndarray, sr: int, cutoff_hz: float) -> Dict[str, Any]
                   f"{len(findings)} repeated segment pair(s) reported.", thresholds)
 
 
+def check_voice_consistency(feat: Dict[str, Any], sr: int) -> Dict[str, Any]:
+    """Measure anonymous voice/channel MFCC-profile transitions across overlapping active windows.
+
+    Strictly emits WEAK findings only: natural speaker turns and acoustic changes produce high MFCC shifts,
+    so a shift raises concern ONLY when corroborated at the same time by another acoustic discontinuity check.
+    """
+    method = ("Anonymous 13-band spectral/cepstral envelope distance between adjacent 0.85 s speech-active windows "
+              "(rms > -50 dBFS, >= 12 active frames each side). No speaker identity is ever inferred.")
+    thresholds = {"window_s": 0.85, "min_active_frames": 12, "min_cos_dist": 0.45}
+    lim = [
+        "Natural speaker turns in conversation, vocal emphasis, or microphone movement produce voice-profile shifts.",
+        "This check never assigns speaker identities and NEVER triggers a tampering verdict on its own (weak only).",
+    ]
+    n = feat.get("n", 0)
+    if n < 80:
+        return _check("voice_consistency", INCONCLUSIVE, method, {"frames": n}, [], lim,
+                      "Too short for speech-active consistency analysis.", thresholds)
+
+    centres = (feat["band_edges_hz"][:-1] + feat["band_edges_hz"][1:]) / 2.0
+    sel_sp = (centres >= 100.0) & (centres <= min(7500.0, float(feat["band_edges_hz"][-1])))
+    if sel_sp.sum() < 8:
+        return _check("voice_consistency", INCONCLUSIVE, method, {"bands": int(sel_sp.sum())}, [], lim,
+                      "Too few frequency bands for consistency analysis.", thresholds)
+
+    log_sp = np.clip(feat["band_db"][:, sel_sp], -95.0, 10.0)
+    log_sp_norm = log_sp - np.mean(log_sp, axis=1, keepdims=True)
+    # 13-dim DCT spectral-envelope vector (equivalent to normalized cepstral/formant shape)
+    nb = log_sp_norm.shape[1]
+    k_mat = np.arange(1, 14)[:, None]
+    m_mat = np.arange(nb)[None, :] + 0.5
+    dct = (np.cos(np.pi * k_mat * m_mat / nb) * math.sqrt(2.0 / nb)).astype(np.float32)
+    cep = log_sp_norm @ dct.T
+
+    active = feat["rms_db"] > -50.0
+    w = max(12, int(round(0.85 / feat["hop_s"])))
+    if n < 2 * w + 1 or int(active.sum()) < 24:
+        return _check("voice_consistency", COMPLETED, method, {"active_frames": int(active.sum()), "shifts": 0},
+                      [], lim, "Insufficient active speech frames for boundary comparison.", thresholds)
+
+    # Vectorized cumulative prefix sums for O(n) window means on active frames
+    act_f = active.astype(np.float64)[:, None]
+    cep_act = np.where(act_f > 0, cep.astype(np.float64), 0.0)
+    cs_c = np.vstack([np.zeros((1, 13)), np.cumsum(cep_act, axis=0)])
+    cs_a = np.concatenate([[0], np.cumsum(active.astype(np.int64))])
+
+    idx = np.arange(w, n - w + 1)
+    c1_n = cs_a[idx] - cs_a[idx - w]
+    c2_n = cs_a[idx + w] - cs_a[idx]
+    valid_pair = (c1_n >= 12) & (c2_n >= 12)
+    if not valid_pair.any():
+        return _check("voice_consistency", COMPLETED, method, {"active_frames": int(active.sum()), "shifts": 0},
+                      [], lim, "0 active-window transition candidate(s).", thresholds)
+
+    v1 = (cs_c[idx] - cs_c[idx - w]) / np.maximum(c1_n[:, None], 1)
+    v2 = (cs_c[idx + w] - cs_c[idx]) / np.maximum(c2_n[:, None], 1)
+    n1 = np.linalg.norm(v1, axis=1)
+    n2 = np.linalg.norm(v2, axis=1)
+    cos_d = np.where(valid_pair & (n1 > 1e-6) & (n2 > 1e-6),
+                     1.0 - np.sum(v1 * v2, axis=1) / np.maximum(n1 * n2, 1e-9), 0.0)
+
+    med_d = float(np.median(cos_d[valid_pair]))
+    spread_d = 1.4826 * float(np.median(np.abs(cos_d[valid_pair] - med_d)))
+    thr_d = max(0.45, med_d + 3.5 * spread_d)
+
+    taken: List[int] = []
+    findings: List[Dict[str, Any]] = []
+    for j in np.argsort(-cos_d):
+        if not valid_pair[j] or float(cos_d[j]) < thr_d:
+            continue
+        k0 = int(idx[j])
+        if any(abs(k0 - u) < w for u in taken):
+            continue
+        # Peak-pick local maximum within +/- 0.3s
+        lo = max(0, j - 18)
+        hi = min(len(cos_d), j + 19)
+        if float(cos_d[j]) < float(np.max(cos_d[lo:hi])) - 1e-6:
+            continue
+        taken.append(k0)
+        t_pt = float(feat["times"][k0])
+        findings.append(_finding(
+            "voice_consistency", "VOICE_CHANNEL_SHIFT", WEAK,
+            f"Anonymous voice/spectral-envelope profile shifts at {t_pt:.2f} s (cosine distance {cos_d[j]:.2f}). "
+            "Natural speaker turns or vocal emphasis can cause this; requires corroboration with waveform, noise floor, "
+            "or spectral continuity checks before raising forensic concern.",
+            t_start=t_pt, t_end=t_pt, metric_name="voice_cos_dist", metric_value=round(float(cos_d[j]), 3),
+            threshold=round(thr_d, 3)))
+        if len(findings) >= 12:
+            break
+
+    findings.sort(key=lambda f: f["t_start"] or 0.0)
+    meas = {"active_frames": int(active.sum()), "shifts": len(findings), "adaptive_threshold": round(thr_d, 3)}
+    return _check("voice_consistency", COMPLETED, method, meas, findings, lim,
+                  f"{len(findings)} anonymous voice/channel transition(s) (weak context unless corroborated).",
+                  thresholds)
+
+
 def check_av_sync(path: str, meta: Dict[str, Any], reference: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     lim = ["Shared sounds show the offset between two clocks; they do not show who was where, and an offset is not "
            "an editing indicator.", "Stream-timing A/V checks of video files are in the main forensic examination "
@@ -1081,7 +1394,9 @@ def _clusters(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 fams[f["family"]] = f["strength"]
         c["families"] = fams
         c["moderate_families"] = sorted(k for k, v in fams.items() if STRENGTH_ORDER[v] >= 2)
-        c["corroborated"] = len(fams) >= 2 and bool(c["moderate_families"])
+        # Escalate corroboration only when a moderate indicator is joined by another family OR >= 3 distinct
+        # independent weak acoustic families converge inside the same 0.3 s boundary window.
+        c["corroborated"] = (len(fams) >= 2 and bool(c["moderate_families"])) or (len(fams) >= 3)
     clusters.sort(key=lambda c: c["t_start"])
     return clusters
 
@@ -1192,7 +1507,7 @@ def analyse_file(path: str | Path, reference: Optional[Dict[str, Any]] = None,
     out["level"] = {"rms_dbfs": _r(overall_dbfs, 1), "peak": _r(float(np.max(np.abs(x))), 4),
                     "active_frame_share": _r(active_share, 3),
                     "clipped_share": _r(float(np.mean(np.abs(x) >= 0.999)), 5)}
-    pending = [c for c in ("discontinuity", "noise_floor", "spectral", "digital_silence", "duplicate")]
+    pending = [c for c in ("discontinuity", "noise_floor", "spectral", "voice_consistency", "digital_silence", "duplicate")]
     if duration < MIN_DURATION_S or active_share < MIN_ACTIVE_SHARE:
         reason = (f"Recording is {duration:.2f} s long (minimum {MIN_DURATION_S} s)." if duration < MIN_DURATION_S
                   else f"Only {active_share * 100:.0f} % of frames are above {SILENT_DBFS:.0f} dBFS: too little "
@@ -1223,6 +1538,7 @@ def analyse_file(path: str | Path, reference: Optional[Dict[str, Any]] = None,
     checks.append(check_discontinuities(x, sr))
     checks.append(check_noise_floor(feat, nonspeech, nf_db, vad.get("available", False)))
     checks.append(check_spectral(feat, nonspeech, nf_db, band_sel, cutoff, global_cutoff, codec))
+    checks.append(check_voice_consistency(feat, sr))
     checks.append(check_digital_silence(x, sr, codec, lossless))
     checks.append(check_duplicates(x, sr, global_cutoff))
     checks.extend(_not_available_checks())
@@ -1360,3 +1676,103 @@ def read_reviewer_notes(report_path: str | Path) -> List[Dict[str, Any]]:
         except ValueError:
             continue
     return out
+
+
+def compare_audio_to_reference(
+    orig_path: str | Path,
+    alt_path: str | Path,
+    out_diff_png: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Diagnostic differential waveform & Mel-spectrogram comparison when an original reference is available."""
+    import cv2
+    import torch
+    import torchaudio
+
+    sr = 16000
+    xo, err_o = decode_mono(orig_path, sr)
+    xa, err_a = decode_mono(alt_path, sr)
+    if xo is None or xa is None:
+        return {"available": False, "error": err_o or err_a or "Unable to decode both audio files"}
+
+    n_common = min(len(xo), len(xa))
+    diff_sig = np.abs(xa[:n_common] - xo[:n_common])
+    win = max(1, int(0.10 * sr))
+    nb = n_common // win
+    intervals: List[Dict[str, Any]] = []
+    block_rms = np.array([float(np.sqrt(np.mean(diff_sig[i * win: (i + 1) * win] ** 2))) for i in range(nb)], dtype=np.float32) if nb else np.zeros(0, dtype=np.float32)
+    orig_blk_rms = np.array([float(np.sqrt(np.mean(xo[i * win: (i + 1) * win] ** 2))) for i in range(nb)], dtype=np.float32) if nb else np.zeros(0, dtype=np.float32)
+
+    cur_start: Optional[int] = None
+    for i, rv in enumerate(block_rms):
+        changed = rv >= 0.004
+        if changed and cur_start is None:
+            cur_start = i
+        elif not changed and cur_start is not None:
+            if intervals and (cur_start * 0.10 - intervals[-1]["t_end"]) <= 0.30:
+                intervals[-1]["t_end"] = round(i * 0.10, 2)
+                intervals[-1]["peak_diff_rms"] = round(max(intervals[-1]["peak_diff_rms"], float(np.max(block_rms[cur_start:i]))), 4)
+            else:
+                intervals.append({
+                    "t_start": round(cur_start * 0.10, 2),
+                    "t_end": round(i * 0.10, 2),
+                    "peak_diff_rms": round(float(np.max(block_rms[cur_start:i])), 4),
+                })
+            cur_start = None
+    if cur_start is not None and nb > cur_start:
+        intervals.append({
+            "t_start": round(cur_start * 0.10, 2),
+            "t_end": round(nb * 0.10, 2),
+            "peak_diff_rms": round(float(np.max(block_rms[cur_start:nb])), 4),
+        })
+
+    diff_png_str = ""
+    mean_mel_diff_db = 0.0
+    max_mel_diff_db = 0.0
+    if n_common >= int(0.25 * sr):
+        mel_tx = torchaudio.transforms.MelSpectrogram(sample_rate=sr, n_fft=1024, hop_length=256, n_mels=64)
+        to_db = torchaudio.transforms.AmplitudeToDB(top_db=80)
+        mo = to_db(mel_tx(torch.from_numpy(xo[:n_common]).unsqueeze(0)) + 1e-9).squeeze(0).numpy()
+        ma = to_db(mel_tx(torch.from_numpy(xa[:n_common]).unsqueeze(0)) + 1e-9).squeeze(0).numpy()
+        mdiff = np.abs(ma - mo)
+        mean_mel_diff_db = round(float(np.mean(mdiff)), 2)
+        max_mel_diff_db = round(float(np.max(mdiff)), 2)
+
+        if out_diff_png:
+            out_p = Path(out_diff_png)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            w_px = 1000
+            h_wave, h_spec = 120, 200
+            # Top panel: |Altered - Original| amplitude residual
+            w_canvas = np.full((h_wave, w_px, 3), (15, 23, 42), dtype=np.uint8)
+            step = max(1, n_common // w_px)
+            max_r = max(float(np.max(diff_sig)), 0.05)
+            for px in range(w_px):
+                seg = diff_sig[px * step: (px + 1) * step]
+                if seg.size:
+                    pk = float(np.max(seg))
+                    bar = int((pk / max_r) * (h_wave - 24))
+                    col = (68, 68, 239) if pk > 0.01 else (56, 189, 248)
+                    cv2.line(w_canvas, (px, h_wave - 8), (px, max(18, h_wave - 8 - bar)), col, 1)
+            cv2.putText(w_canvas, "|Altered - Original| Waveform Residual", (10, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (226, 232, 240), 1)
+            # Bottom panel: Differential Mel-Spectrogram
+            norm_m = np.clip((mdiff[::-1, :] / max(float(np.percentile(mdiff, 99)), 6.0)) * 255.0, 0, 255).astype(np.uint8)
+            s_canvas = cv2.resize(cv2.applyColorMap(norm_m, cv2.COLORMAP_INFERNO), (w_px, h_spec))
+            cv2.putText(s_canvas, f"Mel-Spectrogram Differential |Alt - Orig| (0-8 kHz) | mean={mean_mel_diff_db:.1f} dB", (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (248, 250, 252), 1)
+            combined = np.vstack([w_canvas, s_canvas])
+            cv2.imwrite(str(out_p), combined)
+            diff_png_str = str(out_p)
+
+    return {
+        "available": True,
+        "duration_orig_s": round(len(xo) / sr, 3),
+        "duration_alt_s": round(len(xa) / sr, 3),
+        "duration_delta_s": round((len(xa) - len(xo)) / sr, 3),
+        "mean_waveform_diff_rms": round(float(np.mean(block_rms)) if len(block_rms) else 0.0, 5),
+        "max_waveform_diff_rms": round(float(np.max(block_rms)) if len(block_rms) else 0.0, 5),
+        "mean_mel_diff_db": mean_mel_diff_db,
+        "max_mel_diff_db": max_mel_diff_db,
+        "altered_intervals": intervals,
+        "diff_spectrogram_path": diff_png_str,
+        "note": "Reference comparison highlights acoustic delta against the supplied original; blind tampering verdicts remain separate.",
+    }
+

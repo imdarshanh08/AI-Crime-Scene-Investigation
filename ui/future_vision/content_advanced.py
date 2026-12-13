@@ -35,7 +35,7 @@ ADVANCED = [
                     "Compare YOLO-based search with alternatives on measured benchmarks before changing anything"],
         metrics=["Precision@K, Recall@K and MRR", "Query latency, index size and throughput",
                  "False candidates for similar-looking objects", "Small/distant/occluded/low-light performance"],
-        foundation_note="Existing today: FIND HOME mode with YOLOv8n + ByteTrack fixed-class search over recorded footage, "
+        foundation_note="Existing today: FIND HOME mode with YOLO11s (1280 px on GPU; YOLOv8n fallback) + ByteTrack fixed-class search over recorded footage, "
                         "query parsing with synonyms and misspellings, colour-histogram reference-photo similarity, and a "
                         "synthetic tracker benchmark (find_v1). CLIP and SigLIP are installed only in a separate evaluation "
                         "environment; their comparison is not finished and nothing is integrated.",
@@ -69,7 +69,7 @@ ADVANCED = [
         metrics=["mAP, precision and recall", "HOTA, IDF1, ID switches and fragmentation",
                  "False cross-camera associations and handoff precision", "Small-object recall",
                  "Low-light performance", "FPS, latency and VRAM"],
-        foundation_note="Existing today: YOLOv8n detection, ByteTrack as the default tracker (BoT-SORT and OC-SORT "
+        foundation_note="Existing today: YOLO11s detection (selected 2026-12-02 on VisDrone and MOT16 real-world benchmarks; YOLOv8n fallback), ByteTrack as the default tracker (BoT-SORT and OC-SORT "
                         "selectable), OSNet anonymous re-ID with camera-specific track IDs and reviewed candidate "
                         "cross-camera associations.",
         keywords="detection tracking reid yolo rf-detr rt-detr bytetrack weapon cross-camera",

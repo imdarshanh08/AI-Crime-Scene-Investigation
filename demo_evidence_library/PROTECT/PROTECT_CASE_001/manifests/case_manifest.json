@@ -1,0 +1,67 @@
+{
+  "case_id": "PROTECT_CASE_001",
+  "domain": "PROTECT",
+  "generated_utc": "2026-12-06T16:56:23.988063+00:00",
+  "total_bytes": 165162130,
+  "files": [
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_001",
+      "rel_path": "PROTECT/PROTECT_CASE_001/camera_01/MEVA_2018-03-10.11-55-00.12-00-00.school.G423.r13.avi",
+      "filename": "MEVA_2018-03-10.11-55-00.12-00-00.school.G423.r13.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 74454326,
+      "sha256": "c430c181f5607b40e8f6f2388be4011f99efb2536e902af16476e51c37e335a5",
+      "source_org": "Kitware / IARPA (MEVA)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://mevadata-public-01.s3.amazonaws.com/drop-4-hadcv22/2018-03-10/12/2018-03-10.11-55-00.12-00-00.school.G423.r13.avi"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_001",
+      "rel_path": "PROTECT/PROTECT_CASE_001/camera_02/MEVA_2018-03-10.11-55-07.12-00-07.school.G424.r13.avi",
+      "filename": "MEVA_2018-03-10.11-55-07.12-00-07.school.G424.r13.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 90686820,
+      "sha256": "50c0df9d4c598e812265991ca1d1108a1a283f402ecb530f0c9138a0f45baf5a",
+      "source_org": "Kitware / IARPA (MEVA)",
+      "licence": "CC BY 4.0",
+      "source_url": "https://mevadata-public-01.s3.amazonaws.com/drop-4-hadcv22/2018-03-10/12/2018-03-10.11-55-07.12-00-07.school.G424.r13.avi"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_001",
+      "rel_path": "PROTECT/PROTECT_CASE_001/metadata/MEVA-data-license.txt",
+      "filename": "MEVA-data-license.txt",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 19055,
+      "sha256": "bdeedfb765049c87f92a2450369ad70882fca3371190b2a6b7e560e103c922e8",
+      "source_org": "Kitware / IARPA (MEVA)",
+      "licence": "CC BY 4.0",
+      "source_url": "http://mevadata.org/resources/MEVA-data-license.txt"
+    },
+    {
+      "domain": "PROTECT",
+      "case_id": "PROTECT_CASE_001",
+      "rel_path": "PROTECT/PROTECT_CASE_001/zone_scenarios/PROTECT_CASE_001_zones.json",
+      "filename": "PROTECT_CASE_001_zones.json",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1929,
+      "sha256": "c0ba82ce9a416db3761d58a944626afbbd1981feb742696ea594977b58a7cd90",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [],
+    "HOME_CASE_002_crops": [],
+    "CRIME_CASE_001_cut": null,
+    "CRIME_CASE_002_cut": null,
+    "PROTECT_CASE_002_blackout": null
+  }
+}

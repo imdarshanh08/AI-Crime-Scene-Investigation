@@ -146,7 +146,7 @@ def _render_audio_forensics_tab(case_id: str) -> None:
             if latest.get("spectrogram_path") and Path(latest["spectrogram_path"]).is_file():
                 st.image(latest["spectrogram_path"], caption="Mel-Spectrogram", width="stretch")
 
-    ac_events = [e for e in db_manager.get_acoustic_events() if e.get("source_id") == src["source_id"]]
+    ac_events = [e for e in db_manager.get_acoustic_events(source_id=src["source_id"], investigation_id=case_id)]
     if ac_events:
         st.markdown("**Detected Acoustic Events**")
         st.dataframe(pd.DataFrame(ac_events)[["event_id", "start_sec", "end_sec", "event_label", "confidence", "spectral_summary", "review_status"]], hide_index=True, width="stretch")

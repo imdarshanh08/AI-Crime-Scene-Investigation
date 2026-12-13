@@ -181,11 +181,12 @@ def check_repeated_attempts(breach_count: int, threshold: int = 2) -> bool:
 
 
 def check_physical_confrontation(person_boxes: List[List[int]]) -> Tuple[bool, float]:
-    """6. Physical Confrontation / Altercation: Evaluates inter-person distance and bounding box proximity."""
+    """6. Physical Confrontation / Altercation: Evaluates scale-normalised overlap and center proximity."""
     if len(person_boxes) < 2:
         return False, 0.0
 
-    min_dist = float("inf")
+    best_score = 0.0
+    matched = False
     for i in range(len(person_boxes)):
         for j in range(i + 1, len(person_boxes)):
             b1 = person_boxes[i]
@@ -193,13 +194,20 @@ def check_physical_confrontation(person_boxes: List[List[int]]) -> Tuple[bool, f
             c1 = ((b1[0] + b1[2]) / 2, (b1[1] + b1[3]) / 2)
             c2 = ((b2[0] + b2[2]) / 2, (b2[1] + b2[3]) / 2)
             dist = math.hypot(c1[0] - c2[0], c1[1] - c2[1])
-            if dist < min_dist:
-                min_dist = dist
+            h_avg = 0.5 * (max(0, b1[3] - b1[1]) + max(0, b2[3] - b2[1]))
+            ix = max(0, min(b1[2], b2[2]) - max(b1[0], b2[0]))
+            iy = max(0, min(b1[3], b2[3]) - max(b1[1], b2[1]))
+            inter = ix * iy
+            area1 = max(0, b1[2] - b1[0]) * max(0, b1[3] - b1[1])
+            area2 = max(0, b2[2] - b2[0]) * max(0, b2[3] - b2[1])
+            union = area1 + area2 - inter
+            iou = (inter / union) if union > 0 else 0.0
+            near = (dist < 0.45 * h_avg and iou >= 0.02) if h_avg > 10.0 else (dist < 45.0)
+            if near:
+                matched = True
+                best_score = max(best_score, round(max(0.60, 1.0 - (dist / 100.0)), 2))
 
-    # When 2 people are in immediate physical contact (< 45 pixels)
-    if min_dist < 45.0:
-        return True, round(max(0.60, 1.0 - (min_dist / 100.0)), 2)
-    return False, 0.0
+    return (True, best_score) if matched else (False, 0.0)
 
 
 def check_weapon_like_observation(detected_labels: List[str]) -> Tuple[bool, str]:
@@ -303,6 +311,9 @@ def compute_incident_risk_score(
         "LOITERING": 45.0,
         "ABANDONED_OBJECT": 55.0,
         "ZONE_INTRUSION": 65.0,
+        "VIRTUAL_TRIPWIRE": 65.0,
+        "LINE_CROSS": 65.0,
+        "DWELL_ZONE": 60.0,
         "SCHEDULE_ENTRY": 70.0,
         "REPEATED_ATTEMPTS": 80.0,
         "CONFRONTATION": 85.0,
@@ -630,22 +641,29 @@ def evaluate_security_event_multi_stage(
 
             # 2. SCHEDULE_ENTRY rule
             elif r_type == "SCHEDULE_ENTRY":
-                start_h = r_params.get("start_hour", 22)
-                end_h = r_params.get("end_hour", 6)
-                if check_after_hours(current_hour, start_h, end_h):
+                start_h = int(r_params.get("start_hour", 22))
+                end_h = int(r_params.get("end_hour", 6))
+                sched_zone = r_params.get("zone_coords")
+                has_zone = isinstance(sched_zone, list) and len(sched_zone) >= 3
+                rule_dwell_req = float(r_params.get("dwell_sec", 0.0) or 0.0)
+                if (
+                    check_after_hours(current_hour, start_h, end_h)
+                    and (not has_zone or check_zone_intrusion(bbox, sched_zone))
+                    and dwell_sec >= rule_dwell_req
+                ):
                     risk_score, severity, factors = compute_incident_risk_score(
                         event_category="SCHEDULE_ENTRY",
                         ai_confidence=conf,
                         is_off_hours=True,
                         dwell_sec=dwell_sec,
                         breach_count=1,
-                        is_in_restricted_zone=True,
+                        is_in_restricted_zone=has_zone,
                     )
                     tracker.record_alert_fired(track_id, ts_sec)
                     verified_alerts.append({
                         "category": "SCHEDULE_ENTRY",
                         "title": f"After-Hours Facility Entry ({cls_name.upper()})",
-                        "description": f"{cls_name.title()} [{track_id}] detected during scheduled lockdown ({start_h}:00 - {end_h}:00) at {camera_location}.",
+                        "description": f"{cls_name.title()} [{track_id}] detected during scheduled lockdown ({start_h:02d}:00 - {end_h:02d}:00) at {camera_location}.",
                         "ai_confidence": conf,
                         "incident_risk_score": risk_score,
                         "priority": severity,
@@ -751,8 +769,9 @@ def _assemble_incident_record(group: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     classes = {str(a.get("category", a.get("rule_id", "INTRUSION"))).upper() for a in group}
     has_matching_class = len(classes) <= 2
-    corr_type = "CONFIRMED_CROSS_CAMERA_TRANSIT" if has_matching_class else "POSSIBLE_TEMPORAL_ASSOCIATION"
-    corr_conf = 0.92 if has_matching_class else 0.68
+    # C7: temporal co-occurrence across cameras without synchronized clocks or Re-ID is always tentative.
+    corr_type = "POSSIBLE_TEMPORAL_ASSOCIATION"
+    corr_conf = 0.0 if not has_matching_class else None
 
     return {
         "incident_id": inc_id,

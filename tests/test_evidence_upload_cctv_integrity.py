@@ -23,6 +23,11 @@ from PIL import Image
 
 from tests.helpers import TempDatabaseCase
 
+# Import modules whose output directories are bound at import time BEFORE any test patches paths, so
+# tests.helpers redirects them into the temporary environment (otherwise thumbnails land in the real outputs/).
+import services.media.media_processor  # noqa: E402,F401
+import services.media.intake  # noqa: E402,F401
+
 
 def _write_synthetic_video(
     path: Path,
@@ -153,22 +158,37 @@ class UploadIntegrityTests(TempDatabaseCase):
         src = self._register_video(vpath)
         orig_sha = src["sha256_hash"]
 
+        # 2026-12-05: Workstation 1 no longer runs a second synchronous 11-test examination. A fresh request
+        # links the examination queued at intake (or queues one) and the record says so (PENDING).
         res1 = run_digital_forensics_workflow(
             src["source_id"],
             self.case_id,
             reexamine=True,
             skip_protocols=["P6_HYPOTHESIS_WORKSTATION"],
         )
-        self.assertEqual(res1["overall_status"], "COMPLETED")
         by_id = {s["protocol_id"]: s for s in res1["stages"]}
         self.assertEqual(len(by_id), 7)
+        self.assertIn(by_id["P2_INTEGRITY_WORKSTATION"]["status"], ("PENDING", "COMPLETED"))
+        from services.forensics import examination as FX
+
+        FX.drain(timeout=600)
+        res_reuse = run_digital_forensics_workflow(
+            src["source_id"], self.case_id, reexamine=False, skip_protocols=["P6_HYPOTHESIS_WORKSTATION"],
+        )
+        self.assertEqual(res_reuse["protocol_status"], "COMPLETED")
+        self.assertEqual(res_reuse["overall_status"], res_reuse["protocol_status"])
+        self.assertIn(res_reuse["forensic_assessment"], ("NO_ANOMALY", "POTENTIAL_TAMPERING", "HIGH_CONCERN", "INCONCLUSIVE"))
+        by_id = {s["protocol_id"]: s for s in res_reuse["stages"]}
         self.assertEqual(by_id["P1_ACQUISITION_VALIDATION"]["status"], "COMPLETED")
-        self.assertEqual(by_id["P2_INTEGRITY_WORKSTATION"]["status"], "COMPLETED")
+        self.assertIn(by_id["P2_INTEGRITY_WORKSTATION"]["status"], ("COMPLETED", "INCONCLUSIVE"))
+        self.assertIn("Reused", by_id["P2_INTEGRITY_WORKSTATION"]["summary"])
         self.assertEqual(by_id["P3_ACOUSTIC_WORKSTATION"]["status"], "COMPLETED")
-        self.assertEqual(by_id["P4_COVERAGE_WORKSTATION"]["status"], "COMPLETED")
-        self.assertEqual(by_id["P5_DOCUMENT_WORKSTATION"]["status"], "COMPLETED")
+        # Coverage is read-only case context now (the audit rewrites the case gap table, so it is not re-run here)
+        self.assertIn(by_id["P4_COVERAGE_WORKSTATION"]["status"], ("INFORMATIONAL", "UNAVAILABLE"))
+        # EXIF/document screening applies to photographs only (no frame derivative is written for CCTV)
+        self.assertEqual(by_id["P5_DOCUMENT_WORKSTATION"]["status"], "NOT_APPLICABLE")
         self.assertEqual(by_id["P6_HYPOTHESIS_WORKSTATION"]["status"], "SKIPPED")
-        self.assertIn(by_id["P7_ENHANCEMENT_WORKSTATION"]["status"], ("COMPLETED", "UNAVAILABLE"))
+        self.assertIn(by_id["P7_ENHANCEMENT_WORKSTATION"]["status"], ("INFORMATIONAL", "UNAVAILABLE"))
 
         # Re-examination on Photo with Hypothesis active & non-destructive enhancement derivative
         psrc = self._register_photo("doc_scene.jpg")
@@ -179,9 +199,12 @@ class UploadIntegrityTests(TempDatabaseCase):
             create_enhancement_derivative=True,
         )
         self.assertEqual(pres["overall_status"], "COMPLETED")
+        self.assertEqual(pres["forensic_assessment"], "NOT_ASSESSED")
         p_stages = {s["protocol_id"]: s for s in pres["stages"]}
         self.assertEqual(p_stages["P3_ACOUSTIC_WORKSTATION"]["status"], "NOT_APPLICABLE")
-        self.assertEqual(p_stages["P6_HYPOTHESIS_WORKSTATION"]["status"], "COMPLETED")
+        self.assertEqual(p_stages["P5_DOCUMENT_WORKSTATION"]["status"], "COMPLETED")
+        # Hypotheses are case-level context, not a finding about this photograph
+        self.assertEqual(p_stages["P6_HYPOTHESIS_WORKSTATION"]["status"], "INFORMATIONAL")
         self.assertEqual(p_stages["P7_ENHANCEMENT_WORKSTATION"]["status"], "COMPLETED")
 
         # Derivative stays separate and never creates a duplicate evidence_source
@@ -191,7 +214,7 @@ class UploadIntegrityTests(TempDatabaseCase):
         # Second examination of CCTV does not overwrite first & appends custody event
         res2 = run_digital_forensics_workflow(src["source_id"], self.case_id, reexamine=True)
         hist = list_source_examinations(self.case_id, src["source_id"], capability="DIGITAL_FORENSICS_EXAMINATION")
-        self.assertEqual(len(hist), 2)
+        self.assertEqual(len(hist), 3)
         self.assertNotEqual(res1["record_id"], res2["record_id"])
         self.assertEqual(hashlib.sha256(Path(src["file_path"]).read_bytes()).hexdigest(), orig_sha)
 
@@ -233,9 +256,11 @@ class UploadIntegrityTests(TempDatabaseCase):
         self.assertEqual(match_res["assessment"], "NO SIGNIFICANT ANOMALY DETECTED")
         self.assertEqual(len(match_res["deviations"]), 0)
 
-        # 2. Missing reference characteristics -> INCONCLUSIVE when no fields comparable
+        # 2. Missing reference characteristics -> INCONCLUSIVE when no fields comparable.
+        # (2026-12-05: unknown keys such as "custom_empty" are now rejected by schema validation, so the
+        # fixture uses a descriptive-only profile.)
         inc_res = run_standard_export_integrity_check(
-            src["source_id"], self.case_id, reference_profile={"custom_empty": None},
+            src["source_id"], self.case_id, reference_profile={"profile_id": "EMPTY-PROFILE"},
         )
         self.assertEqual(inc_res["assessment"], "INCONCLUSIVE")
         self.assertGreater(len(inc_res["missing_reference_characteristics"]), 0)
@@ -249,6 +274,7 @@ class UploadIntegrityTests(TempDatabaseCase):
         dev_res = run_standard_export_integrity_check(
             src_diff["source_id"], self.case_id, reference_source_id=src["source_id"],
         )
+        self.assertEqual(dev_res["comparison_mode"], "registered_source")
         self.assertIn(dev_res["assessment"], ("POTENTIAL INCONSISTENCY DETECTED", "HIGH FORENSIC CONCERN"))
         dev_chars = {d["characteristic"] for d in dev_res["deviations"]}
         self.assertIn("Container format", dev_chars)
@@ -286,12 +312,15 @@ class UploadIntegrityTests(TempDatabaseCase):
         kinds_m1 = {f["kind"] for f in m1_bad["findings"]}
         self.assertTrue(kinds_m1 & {"PRESENTATION_GAP", "FROZEN_SEGMENT_IN_MOTION", "STRUCTURAL_MOTION_DISCONTINUITY"})
 
-        # Mode 2: documented verified reference profile vs insufficient profile
+        # Mode 2: reference profile with a provenance claim vs insufficient profile.
+        # (2026-12-05: the mode is "reference_profile_comparison"; the legacy name is still accepted, but the
+        # profile is recorded as SELF_DECLARED and never "verified" because of a provenance string.)
         bad_ref = run_advanced_source_integrity(
             src_orig["source_id"], self.case_id, mode="verified_reference_profile",
             reference_profile={"profile_id": "UNVERIFIED", "verified_fields": {"video_codec": "mpeg4"}},
         )
         self.assertEqual(bad_ref["assessment"], "INCONCLUSIVE")
+        self.assertEqual(bad_ref["mode"], "reference_profile_comparison")
 
         prof = extract_export_profile(src_orig["file_path"])
         good_ref = {
@@ -310,7 +339,9 @@ class UploadIntegrityTests(TempDatabaseCase):
             src_orig["source_id"], self.case_id, mode="verified_reference_profile", reference_profile=good_ref,
         )
         self.assertEqual(m2_ok["assessment"], "NO SIGNIFICANT ANOMALY DETECTED")
-        self.assertEqual(m2_ok["detail"]["coverage"]["verified_matched"], 4)
+        self.assertEqual(m2_ok["detail"]["coverage"]["reference_matched"], 4)
+        self.assertFalse(m2_ok["detail"]["reference_provenance"]["independently_verified"])
+        self.assertEqual(m2_ok["detail"]["reference_provenance"]["origin"], "SELF_DECLARED")
 
         # Mode 3: original recording vs tampered (deleted + reordered + substituted frames)
         tampered_frames = (
@@ -385,15 +416,17 @@ class UploadIntegrityTests(TempDatabaseCase):
         _write_synthetic_video(orig_p, base_frames, fps=24)
         src_orig = self._register_video(orig_p)
 
-        # Simulate ticking Options A, B, C during upload (isolated dict session_state)
+        # Simulate ticking Options A, B, C during upload (isolated dict session_state).
+        # (2026-12-05: the up_opt_c_mode_* key was never set by any widget and was removed; upload-time Option C is
+        # always Mode 1, and the notices now go to session state instead of being lost on st.rerun.)
         mock_ss = {
             f"up_opt_a_{self.case_id}": True,
             f"up_opt_b_{self.case_id}": True,
             f"up_opt_c_{self.case_id}": True,
-            f"up_opt_c_mode_{self.case_id}": "verified_reference_profile",
         }
         with patch.object(st, "session_state", mock_ss):
             _run_selected_upload_options([src_orig], self.case_id)
+        self.assertEqual(len(mock_ss[f"up_notices_{self.case_id}"]), 3)
 
         self.assertEqual(len(list_source_examinations(self.case_id, src_orig["source_id"], "DIGITAL_FORENSICS_EXAMINATION")), 1)
         self.assertEqual(len(list_source_examinations(self.case_id, src_orig["source_id"], "STANDARD_CCTV_EXPORT_INTEGRITY")), 1)

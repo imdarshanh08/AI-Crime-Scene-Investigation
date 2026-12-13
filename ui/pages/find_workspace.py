@@ -39,6 +39,7 @@ from services.find.finder_engine import (
     get_find_appearances,
     get_find_footage,
     get_find_job_status,
+    get_find_nlp_metadata,
     get_find_searches,
     get_find_sessions,
     list_find_job_history,
@@ -50,6 +51,13 @@ from services.find.finder_engine import (
 from services.protect.protect_engine import validate_and_open_image
 from storage.db_manager import delete_find_footage, get_all_sources, get_find_footage_by_id
 from ui.theme import forensic_card, inject_theme, render_hero_header, render_html, status_badge
+
+
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
 
 
 def render_environment_selector() -> None:
@@ -216,7 +224,7 @@ def _render_job_history(env: str) -> None:
 
 
 FIND_EXPLAINER = (
-    "**Object detection.** YOLOv8n looks at sampled frames (every 5th by default) and reports boxes for the 80 "
+    f"**Object detection.** {_detector_label()} looks at sampled frames (every 5th by default) and reports boxes for the 80 "
     "COCO object classes with a detector confidence. Each sighting is ESTIMATED. Objects outside those classes "
     "(keys, wallets, spectacles, firearms) cannot be searched; FIND says so instead of searching a substitute.\n\n"
     "**Tracking (anonymous track continuity).** A tracker (ByteTrack) gives boxes in one video anonymous IDs such "
@@ -236,13 +244,71 @@ def _render_find_explainer() -> None:
         st.markdown(FIND_EXPLAINER)
 
 
-def _render_query_preview(env: str, query: str, allow_proxy: bool) -> dict:
+def _render_nlp_parse_card(parsed: dict) -> None:
+    """Display structured NL parse details (target, attributes, spatial clues, uncertainty)."""
+    if not parsed or not parsed.get("normalized_query"):
+        return
+    target_obj = _html.escape(str(parsed.get("target_object") or "—"))
+    cat = _html.escape(str(parsed.get("object_category") or "—"))
+    colors = _html.escape(", ".join(parsed.get("colors") or []) or "—")
+    size_shape_mat = ", ".join(
+        list(parsed.get("sizes") or [])
+        + list(parsed.get("shapes") or [])
+        + list(parsed.get("materials_textures") or [])
+    )
+    ssm_txt = _html.escape(size_shape_mat or "—")
+    feats = _html.escape(", ".join(parsed.get("distinguishing_features") or []) or "—")
+    rels = parsed.get("spatial_relations") or []
+    if rels:
+        spatial_parts = []
+        for r in rels:
+            anc_cls = ", ".join(r.get("anchor_classes") or [])
+            anc_str = f"{r.get('relation', '')} {r.get('anchor_raw', '')}"
+            if anc_cls:
+                anc_str += f" (anchor: {anc_cls})"
+            spatial_parts.append(anc_str)
+        spatial_txt = _html.escape("; ".join(spatial_parts))
+    elif parsed.get("location_clues"):
+        spatial_txt = _html.escape("; ".join(parsed.get("location_clues") or []))
+    else:
+        spatial_txt = "—"
+    negs = _html.escape(", ".join(parsed.get("negations") or []) or "None")
+    mode = _html.escape(str(parsed.get("search_mode") or "exact"))
+    conf = float(parsed.get("confidence") or 0.0)
+    unc_txt = _html.escape(" ".join(parsed.get("uncertainty_notes") or []))
+
+    render_html(
+        f"""
+        <div style="background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 8px; padding: 10px 14px; margin: 6px 0 10px 0; font-size: 0.83rem; color: #e2e8f0;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-family: 'JetBrains Mono', monospace; font-weight:700; color:#38bdf8; font-size:0.78rem; text-transform:uppercase;">
+                    Natural-Language Query Interpretation
+                </span>
+                <span style="font-family: monospace; color:#94a3b8; font-size:0.76rem;">
+                    mode={mode} · parse_conf={conf*100:.0f}%
+                </span>
+            </div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 12px;">
+                <div><b>Target:</b> {target_obj} <span style="color:#94a3b8;">({cat})</span></div>
+                <div><b>Colors:</b> {colors}</div>
+                <div><b>Size/Shape/Material:</b> {ssm_txt}</div>
+                <div><b>Features:</b> {feats}</div>
+                <div><b>Spatial Anchor & Clues:</b> {spatial_txt}</div>
+                <div><b>Negations:</b> {negs}</div>
+            </div>
+            {f'<div style="margin-top:6px; color:#94a3b8; font-size:0.78rem;"><b>Uncertainty:</b> {unc_txt}</div>' if unc_txt else ''}
+        </div>
+        """
+    )
+
+
+def _render_query_preview(env: str, query: str, allow_proxy: bool, allow_open_vocab: bool = False) -> dict:
     """Show how the typed query will be read, BEFORE the search runs (same function the search uses)."""
     q = str(query or "").strip()
     if not q:
         st.caption("Type an object to see how FIND will read it.")
-        return {"classes": [], "kind": "EMPTY", "searchable": False}
-    d = describe_query(q, allow_proxy=allow_proxy)
+        return {"classes": [], "kind": "EMPTY", "searchable": False, "parsed_query": {}}
+    d = describe_query(q, allow_proxy=allow_proxy, allow_open_vocab=allow_open_vocab)
     lines = []
     if d["kind"] == "EXACT":
         lines.append(f"Searches the COCO class{'es' if len(d['classes']) > 1 else ''} "
@@ -250,8 +316,17 @@ def _render_query_preview(env: str, query: str, allow_proxy: bool) -> dict:
     elif d["kind"] == "PROXY":
         lines.append("PROXY mode: searches " + ", ".join(f"`{c}`" for c in d["classes"])
                      + f" as stand-ins. A hit is that class, NOT '{_html.escape(q)}'; leads only.")
+    elif d.get("open_vocab_mode"):
+        anc = ", ".join(f"`{c}`" for c in (d.get("anchor_classes") or []))
+        prop = ", ".join(f"`{c}`" for c in (d.get("attribute_proposal_classes") or []))
+        lines.append(
+            f"NLP Attribute & Spatial Candidate mode: searches visual attribute/contour proposals"
+            + (f" anchored near {anc}" if anc else "")
+            + (f" and related indoor classes ({prop})" if prop else "")
+            + ". Candidates are ESTIMATED `VISUAL_CANDIDATE` leads only, never exact class proof."
+        )
     else:
-        lines.append(f"Not searchable: the YOLOv8n COCO detector has no class for '{_html.escape(q)}'. Running the "
+        lines.append(f"Not searchable: the {_detector_label()} COCO detector has no class for '{_html.escape(q)}'. Running the "
                      "search records an UNSUPPORTED_CLASS result; no substitute class is searched.")
     for n in d["normalised"]:
         lines.append(f"Normalised: '{n['typed']}' is read as `{n['searched_as']}` (spelling, spacing or same-object "
@@ -263,10 +338,11 @@ def _render_query_preview(env: str, query: str, allow_proxy: bool) -> dict:
         lines.append("Opt-in proxy classes exist (" + ", ".join(d["proxy_classes_available"])
                      + "); tick the proxy box only if a loose lead is useful.")
     body = "Query interpretation (before searching): " + " ".join(lines) + f" Detector: {d['detector']}."
-    if d["kind"] == "EXACT":
+    if d["kind"] in ("EXACT", "VISUAL_CANDIDATE"):
         st.info(body)
     else:
         st.warning(body)
+    _render_nlp_parse_card(d.get("parsed_query") or {})
     if d["suggestion"]:
         st.button(f"Did you mean '{d['suggestion']}'? Use it", key=f"find_preview_suggest_{env}",
                   on_click=_use_query_suggestion, args=(env, d["suggestion"]),
@@ -499,16 +575,22 @@ def render_find_dashboard(env: str) -> None:
                 st.session_state[f"current_find_query_{env}"] = chip
     if query_key not in st.session_state:
         st.session_state[query_key] = st.session_state.get(f"current_find_query_{env}", suggestions[0])
-    search_query = st.text_input("Object to find", placeholder="e.g. person, backpack, cell phone, laptop",
+    search_query = st.text_input("Object to find", placeholder="e.g. blue water bottle placed on the dining table, small black wallet with a zip",
                                  key=query_key,
-                                 help="One object per search. Spelling variants are corrected and shown below.")
+                                 help="Natural-language descriptions, colors, sizes, and spatial anchors are supported. Spelling variants are corrected and shown below.")
     st.session_state[f"current_find_query_{env}"] = search_query
     allow_proxy = st.checkbox(
         "Allow approximate proxy COCO classes if exact class is unsupported (investigative lead only, never verified)",
         value=False,
         key=f"allow_proxy_{env}",
     )
-    preview = _render_query_preview(env, search_query, allow_proxy)
+    allow_open_vocab = st.checkbox(
+        "Enable NLP Attribute, Spatial & Open-Vocabulary Candidate Search (for descriptive non-COCO items; ESTIMATED leads only)",
+        value=True,
+        key=f"open_vocab_{env}",
+        help="Uses YOLO spatial anchors and visual color/size/shape region proposals when a descriptive query targets an item outside COCO-80. Bare/typo/weapon queries remain refused.",
+    )
+    preview = _render_query_preview(env, search_query, allow_proxy, allow_open_vocab=allow_open_vocab)
 
     from services.find.motion_gate import NOTE as MOTION_NOTE
 
@@ -526,6 +608,22 @@ def render_find_dashboard(env: str) -> None:
             key=f"ref_img_uploader_{env}",
             help="Adds an HSV colour-histogram similarity to candidate detections. Not an identity match.",
         )
+        # Reference photos already stored by FIND (earlier uploads, or the presentation setup) can be reused
+        # without uploading again. The file is used as stored; nothing is copied or changed.
+        from core import config as _cfg
+        _ref_dir = Path(_cfg.FIND_REF_IMAGES_DIR)
+        _stored_refs = sorted(p for p in _ref_dir.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png")) \
+            if _ref_dir.is_dir() else []
+        if _stored_refs:
+            _none = "- none -"
+
+            def _use_stored_ref(_env=env, _none=_none, _dir=_ref_dir):
+                choice = st.session_state.get(f"stored_ref_pick_{_env}")
+                st.session_state[f"find_ref_img_{_env}"] = None if choice in (None, _none) else str(_dir / choice)
+
+            st.selectbox("Or use a stored reference photo", [_none] + [p.name for p in _stored_refs],
+                         key=f"stored_ref_pick_{env}", on_change=_use_stored_ref,
+                         help="Reference photos FIND has already stored. Choosing one makes it the active reference.")
     with ref_col2:
         stored_ref_path = st.session_state.get(f"find_ref_img_{env}")
         ref_key = f"find_ref_file_id_{env}"
@@ -558,8 +656,17 @@ def render_find_dashboard(env: str) -> None:
     st.subheader("Step 3 · Search and progress")
     q_col1, q_col2 = st.columns([3, 1])
     with q_col1:
-        target_txt = (", ".join(f"`{c}`" for c in preview["classes"]) if preview["classes"]
-                      else "nothing (unsupported: the search is recorded as UNSUPPORTED_CLASS, no detection runs)")
+        if preview["classes"]:
+            target_txt = ", ".join(f"`{c}`" for c in preview["classes"])
+        elif preview.get("open_vocab_mode"):
+            parsed_p = preview.get("parsed_query") or {}
+            anc_txt = ", ".join(f"`{c}`" for c in (preview.get("anchor_classes") or []))
+            target_txt = (
+                f"NLP attribute/spatial candidates for `{_html.escape(str(parsed_p.get('target_object') or search_query))}`"
+                + (f" (anchored near {anc_txt})" if anc_txt else "")
+            )
+        else:
+            target_txt = "nothing (unsupported: the search is recorded as UNSUPPORTED_CLASS, no detection runs)"
         st.markdown(f"Ready to search **{_html.escape(str(selected_video_name))}** on camera "
                     f"`{selected_camera_id}` for {target_txt}. Every 5th frame is analysed; the search runs in "
                     "the background and can be cancelled.")
@@ -660,6 +767,7 @@ def render_find_dashboard(env: str) -> None:
                 expected_filename=selected_video_name,
                 enforce_integrity=True,
                 allow_proxy=allow_proxy,
+                allow_open_vocab=allow_open_vocab,
                 motion_gating=motion_gating,
             )
             st.session_state[f"active_find_job_id_{env}"] = submitted_id
@@ -745,17 +853,17 @@ def render_find_dashboard(env: str) -> None:
         <div style="background: rgba(13, 27, 51, 0.9); border: 1px solid rgba(56, 189, 248, 0.4); border-left: 5px solid #38bdf8; border-radius: 8px; padding: 12px 18px; margin: 12px 0 16px 0; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                 <span style="font-family: 'JetBrains Mono', monospace; font-size: 0.84rem; color: #38bdf8; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;">
-                    ACTIVE INSPECTED SESSION: {search_id}
+                    ACTIVE INSPECTED SESSION: {_html.escape(str(search_id))}
                 </span>
                 <span style="padding: 2px 8px; border-radius: 4px; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; font-family: monospace; font-size: 0.75rem; font-weight: 700;">
-                    STATUS: {analysis_status}
+                    STATUS: {_html.escape(str(analysis_status))}
                 </span>
             </div>
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 16px; font-size: 0.88rem; color: #f1f5f9; margin-top: 6px;">
                 <div><b>SEARCH QUERY:</b> <span style="color: #ffffff; font-weight: 700;">"{_html.escape(str(query_text))}"</span></div>
-                <div><b>SOURCE FILENAME:</b> <span style="color: #cbd5e1; font-family: monospace;">{session_recording_name}</span></div>
-                <div><b>FOOTAGE ID:</b> <span style="color: #94a3b8; font-family: monospace;">{session_footage_id}</span></div>
-                <div><b>CAMERA CHANNEL:</b> <span style="font-family: monospace; color: #34d399; font-weight: 700;">{session_camera_id}</span></div>
+                <div><b>SOURCE FILENAME:</b> <span style="color: #cbd5e1; font-family: monospace;">{_html.escape(str(session_recording_name))}</span></div>
+                <div><b>FOOTAGE ID:</b> <span style="color: #94a3b8; font-family: monospace;">{_html.escape(str(session_footage_id))}</span></div>
+                <div><b>CAMERA CHANNEL:</b> <span style="font-family: monospace; color: #34d399; font-weight: 700;">{_html.escape(str(session_camera_id))}</span></div>
                 <div><b>ACTUAL DURATION:</b> <span style="color: #fbbf24; font-family: monospace;">{session_duration:.2f}s</span></div>
                 <div><b>FRAMES ANALYSED:</b> <span style="color: #38bdf8; font-family: monospace;">{frames_analyzed} / {frames_total}</span></div>
             </div>
@@ -764,6 +872,17 @@ def render_find_dashboard(env: str) -> None:
     )
 
     appearances = get_find_appearances(search_id)
+    nlp_meta = get_find_nlp_metadata(search_id)
+    if nlp_meta.get("parsed_query"):
+        with st.expander("NLP Query Parse & Rerank Metadata", expanded=False):
+            _render_nlp_parse_card(nlp_meta["parsed_query"])
+            rr = nlp_meta.get("rerank_summary") or {}
+            am = nlp_meta.get("attribute_matches_summary") or {}
+            st.caption(
+                f"Mode: `{rr.get('search_mode', 'exact')}` · Reranked: `{rr.get('reranked', False)}` · "
+                f"Cache hit: `{rr.get('cache_hit', False)}` · OSNet post-scan: `{rr.get('osnet_used', False)}` · "
+                f"Attribute matches: `{am.get('with_attribute_match', 0)}` · Spatial matches: `{am.get('with_spatial_match', 0)}`"
+            )
 
     # -------------------------------------------------------------
     # RESULT CASE 0: UNSUPPORTED OBJECT CLASS (KI-21 HONEST GUARD)
@@ -781,7 +900,7 @@ def render_find_dashboard(env: str) -> None:
                     </span>
                 </div>
                 <div style="font-family: 'JetBrains Mono', monospace; font-size: 1.05rem; font-weight: 700; color: #ffffff; margin-bottom: 8px;">
-                    The current YOLOv8n COCO detector cannot directly detect "{_html.escape(str(query_text))}".
+                    The current {_detector_label()} COCO detector cannot directly detect "{_html.escape(str(query_text))}".
                 </div>
                 <div style="color: #cbd5e1; font-size: 0.86rem; line-height: 1.6;">
                     No unrelated substitute object detection was executed, and no false appearance records were created.
@@ -823,12 +942,12 @@ def render_find_dashboard(env: str) -> None:
                     No matching detection was found in the analysed CCTV footage. {not_seen_subtext}
                 </div>
                 <div style="color: #cbd5e1; font-size: 0.86rem; line-height: 1.6;">
-                    <div><b>RECORDING AUDITED:</b> <span style="font-family: monospace; color: #38bdf8;">{session_recording_name}</span></div>
-                    <div><b>FOOTAGE ID:</b> <span style="font-family: monospace; color: #94a3b8;">{session_footage_id}</span></div>
-                    <div><b>CAMERA CHANNEL:</b> <span style="font-family: monospace; color: #34d399;">{session_camera_id}</span></div>
+                    <div><b>RECORDING AUDITED:</b> <span style="font-family: monospace; color: #38bdf8;">{_html.escape(str(session_recording_name))}</span></div>
+                    <div><b>FOOTAGE ID:</b> <span style="font-family: monospace; color: #94a3b8;">{_html.escape(str(session_footage_id))}</span></div>
+                    <div><b>CAMERA CHANNEL:</b> <span style="font-family: monospace; color: #34d399;">{_html.escape(str(session_camera_id))}</span></div>
                     <div><b>TIMEFRAME ANALYSED:</b> {float(current_search.get('start_sec', 0.0)):.2f}s to {float(current_search.get('end_sec', 0.0)):.2f}s (Duration: {session_duration:.2f}s)</div>
                     <div><b>FRAMES ANALYSED:</b> {frames_analyzed} / {frames_total} (Skipped: {current_search.get('frames_skipped', 0)})</div>
-                    <div><b>ANALYSIS STATUS:</b> <span style="font-family: monospace; font-weight: 700;">{analysis_status}</span></div>
+                    <div><b>ANALYSIS STATUS:</b> <span style="font-family: monospace; font-weight: 700;">{_html.escape(str(analysis_status))}</span></div>
                 </div>
                 <div style="margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(239,68,68,0.2); color: #94a3b8; font-size: 0.82rem;">
                     💡 <b>Forensic Guidance</b>: Zero detections indicate that no visual features matching the detector's classification thresholds were identified. This does not confirm physical absence of the object prior to recording or in occluded areas. Check adjacent camera feeds or verify if the object was placed before the recording started.
@@ -844,13 +963,18 @@ def render_find_dashboard(env: str) -> None:
     appearances.sort(key=lambda x: float(x.get("timestamp_sec", 0.0)))
     last_app = appearances[-1]
     cand_types = {a.get("candidate_type", "UNCERTAIN") for a in appearances}
-    has_exact = bool(cand_types & {"EXACT_CLASS", "VISUAL_CANDIDATE"})
-    banner_color = "#10b981" if has_exact else "#f59e0b"
-    banner_title = (
-        f"CANDIDATE SIGHTINGS (EXACT CLASS) — {query_text.upper()}"
-        if has_exact
-        else f"⚠️ PROXY / UNCERTAIN CANDIDATES — {query_text.upper()} (NOT VERIFIED AS EXACT OBJECT)"
-    )
+    has_exact = "EXACT_CLASS" in cand_types
+    has_visual = "VISUAL_CANDIDATE" in cand_types
+    safe_query_upper = _html.escape(str(query_text).upper())
+    if has_exact:
+        banner_color = "#10b981"
+        banner_title = f"CANDIDATE SIGHTINGS (EXACT CLASS) — {safe_query_upper}"
+    elif has_visual:
+        banner_color = "#38bdf8"
+        banner_title = f"VISUAL / ATTRIBUTE CANDIDATES (ESTIMATED LEADS — NOT EXACT CLASS) — {safe_query_upper}"
+    else:
+        banner_color = "#f59e0b"
+        banner_title = f"⚠️ PROXY / UNCERTAIN CANDIDATES — {safe_query_upper} (NOT VERIFIED AS EXACT OBJECT)"
 
     render_html(
         f"""
@@ -864,10 +988,10 @@ def render_find_dashboard(env: str) -> None:
                 </span>
             </div>
             <div style="font-family: 'JetBrains Mono', monospace; font-size: 1.08rem; font-weight: 700; color: #ffffff;">
-                Last candidate ({last_app['object_class']} · {last_app.get('candidate_type', 'UNCERTAIN')}) at {float(last_app['timestamp_sec']):.2f}s on {last_app.get('camera_id', session_camera_id)} (Segment: {last_app.get('track_segment_id', last_app['tracking_id'])})
+                Last candidate ({_html.escape(str(last_app['object_class']))} · {_html.escape(str(last_app.get('candidate_type', 'UNCERTAIN')))}) at {float(last_app['timestamp_sec']):.2f}s on {_html.escape(str(last_app.get('camera_id', session_camera_id)))} (Segment: {_html.escape(str(last_app.get('track_segment_id', last_app['tracking_id'])))})
             </div>
             <div style="margin-top: 8px; color: #cbd5e1; font-size: 0.84rem; line-height: 1.5;">
-                <b>RECORDING:</b> {session_recording_name} &nbsp;|&nbsp; <b>FOOTAGE ID:</b> <span style="font-family: monospace; color: #94a3b8;">{session_footage_id}</span> &nbsp;|&nbsp; <b>CAMERA:</b> <span style="font-family: monospace; color: #34d399;">{session_camera_id}</span> &nbsp;|&nbsp; <b>FIRST SEEN:</b> {float(current_search['first_seen_sec'] or 0):.2f}s &nbsp;|&nbsp; <b>TOTAL CANDIDATES:</b> {len(appearances)}
+                <b>RECORDING:</b> {_html.escape(str(session_recording_name))} &nbsp;|&nbsp; <b>FOOTAGE ID:</b> <span style="font-family: monospace; color: #94a3b8;">{_html.escape(str(session_footage_id))}</span> &nbsp;|&nbsp; <b>CAMERA:</b> <span style="font-family: monospace; color: #34d399;">{_html.escape(str(session_camera_id))}</span> &nbsp;|&nbsp; <b>FIRST SEEN:</b> {float(current_search['first_seen_sec'] or 0):.2f}s &nbsp;|&nbsp; <b>TOTAL CANDIDATES:</b> {len(appearances)}
             </div>
             <div style="margin-top: 8px; color: #94a3b8; font-size: 0.82rem; line-height: 1.5;">
                 ⚠️ <b>Forensic Boundary Notice</b>: Candidate sightings require human verification. Visual similarity (HSV histogram correlation) and proxy COCO classes do <b>not</b> prove physical identity or that the queried object remains at this location.
@@ -910,14 +1034,46 @@ def render_find_dashboard(env: str) -> None:
         st.write(f"**Review Status:** `{last_app.get('review_status', 'Pending')}`")
         st.write(f"**Verified Camera ID:** `{last_app.get('camera_id', session_camera_id)}`")
 
-    # Chronological Appearance Timeline
+    # Chronological Appearance Timeline & Ranked Candidate View
     st.write("")
+    ranked_apps = sorted(
+        appearances,
+        key=lambda x: (
+            -(x.get("relevance_score") if x.get("relevance_score") is not None else float(x.get("detector_confidence", x.get("confidence", 0.0)))),
+            -float(x.get("detector_confidence", x.get("confidence", 0.0))),
+            float(x.get("timestamp_sec", 0.0)),
+        ),
+    )
+    if any(a.get("relevance_score") is not None for a in appearances):
+        st.subheader(f"🏆 Top Ranked Candidates ({min(6, len(ranked_apps))} of {len(ranked_apps)})")
+        top_cols = st.columns(min(3, len(ranked_apps)))
+        for idx_r, ra in enumerate(ranked_apps[:3]):
+            rel_pct = float(ra.get("relevance_score") or 0.0) * 100.0
+            sim_r = ra.get("similarity_score")
+            sim_txt = f"{float(sim_r)*100:.1f}%" if sim_r is not None else "N/A"
+            attrs_txt = ", ".join(ra.get("matching_attributes") or []) or "None"
+            spat_txt = ra.get("spatial_evidence") or "—"
+            desc_txt = ra.get("detected_description") or ra.get("object_class", "")
+            lims_txt = "; ".join(ra.get("match_limitations") or []) or "—"
+            with top_cols[idx_r]:
+                ok_c, _err_c, path_c = validate_and_open_image(ra.get("crop_path"))
+                if ok_c:
+                    st.image(path_c, caption=f"Rank #{idx_r+1} · {float(ra['timestamp_sec']):.2f}s · Rel {rel_pct:.0f}%", width=180)
+                st.markdown(
+                    f"**#{idx_r+1} · {_html.escape(str(desc_txt))}**  \n"
+                    f"Relevance: `{rel_pct:.1f}%` · Similarity: `{sim_txt}`  \n"
+                    f"Matching Attributes: `{_html.escape(attrs_txt)}`  \n"
+                    f"Spatial Evidence: `{_html.escape(str(spat_txt))}`  \n"
+                    f"Uncertainty / Limits: {_html.escape(lims_txt)}"
+                )
+
     st.subheader(f"⏱️ Chronological Candidate Timeline ({len(appearances)} Detections)")
     app_table = []
     for a in appearances:
         is_last = int(a.get("is_last_appearance", 0)) == 1
         d_conf = a.get("detector_confidence", a["confidence"])
         s_val = a.get("similarity_score")
+        rel_val = a.get("relevance_score")
         lims = "; ".join(a.get("match_limitations") or [])
         app_table.append({
             "Appearance ID": a["appearance_id"],
@@ -926,9 +1082,13 @@ def render_find_dashboard(env: str) -> None:
             "Camera": a.get("camera_id", session_camera_id),
             "Source": session_recording_name,
             "Detected Class": a["object_class"],
+            "Detected Description": a.get("detected_description") or a["object_class"],
             "Candidate Type": a.get("candidate_type", "UNCERTAIN"),
             "Detector Conf.": f"{float(d_conf)*100:.1f}%",
+            "Relevance": f"{float(rel_val)*100:.1f}%" if rel_val is not None else "N/A",
             "Ref. Similarity": f"{float(s_val)*100:.1f}%" if s_val is not None else "N/A",
+            "Matching Attributes": ", ".join(a.get("matching_attributes") or []) or "-",
+            "Spatial Evidence": a.get("spatial_evidence") or "-",
             "Track Segment": a.get("track_segment_id", a["tracking_id"]),
             "Review": f"{a.get('review_status', 'Pending')}" + (" (Last)" if is_last else ""),
             "Limitations": lims or "-",
@@ -968,8 +1128,8 @@ def render_find_dashboard(env: str) -> None:
             render_html(
                 f"""
                 <div style="background: rgba(13,23,42,0.8); border: 1px solid rgba(56,189,248,0.2); border-radius: 8px; padding: 12px; font-size: 0.84rem; line-height: 1.6;">
-                    <div><b>TARGET:</b> <span style="color: #38bdf8;">{query_text}</span></div>
-                    <div><b>CAMERA:</b> {session_camera_id}</div>
+                    <div><b>TARGET:</b> <span style="color: #38bdf8;">{_html.escape(str(query_text))}</span></div>
+                    <div><b>CAMERA:</b> {_html.escape(str(session_camera_id))}</div>
                     <div><b>GRAPH NODES:</b> {G.number_of_nodes()}</div>
                     <div><b>GRAPH EDGES:</b> {G.number_of_edges()}</div>
                     <div><b>ISOLATION:</b> <span style="color: #34d399;">Strict</span></div>

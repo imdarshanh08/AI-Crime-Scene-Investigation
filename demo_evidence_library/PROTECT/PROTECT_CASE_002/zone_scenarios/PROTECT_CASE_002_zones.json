@@ -1,0 +1,61 @@
+{
+  "case_id": "PROTECT_CASE_002",
+  "dataset": "CUHK Avenue (Academic Research)",
+  "blackout_derivative": {
+    "blk_start_s": 15.0,
+    "blk_end_s": 20.0,
+    "cached": true
+  },
+  "cameras": [
+    {
+      "camera_id": "AVE-CAM-01-NORM",
+      "file": "camera_01/Avenue_train_01.avi",
+      "resolution": "640x360",
+      "fps": 25.0,
+      "scenario": "Normal baseline walkway traffic"
+    },
+    {
+      "camera_id": "AVE-CAM-02-ANOM",
+      "file": "camera_02/Avenue_test_01.avi",
+      "resolution": "640x360",
+      "fps": 25.0,
+      "scenario": "Anomaly test sequence (running/loitering/bag)",
+      "rules": [
+        {
+          "rule_id": "RULE-AVE-ZONE-01",
+          "rule_type": "ZONE_INTRUSION",
+          "priority": "HIGH",
+          "zone_coords": [
+            [
+              100,
+              120
+            ],
+            [
+              540,
+              120
+            ],
+            [
+              540,
+              340
+            ],
+            [
+              100,
+              340
+            ]
+          ],
+          "target_classes": [
+            "person",
+            "backpack",
+            "handbag"
+          ],
+          "dwell_sec": 0.0
+        },
+        {
+          "rule_id": "RULE-AVE-TAMP-01",
+          "rule_type": "CAMERA_TAMPERING",
+          "priority": "HIGH"
+        }
+      ]
+    }
+  ]
+}

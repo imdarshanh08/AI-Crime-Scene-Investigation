@@ -249,7 +249,7 @@ const EPI_COLORS = {{
 
 const approxNote = document.getElementById("approx-note");
 if (sceneCfg.is_approximate_geometry) {{
-  approxNote.textContent = "⚠ APPROXIMATE GEOMETRY — Blender-compiled spatial schematic (not laser survey)";
+  approxNote.textContent = "⚠ APPROXIMATE GEOMETRY — Blender-compiled spatial schematic (not laser survey) · grid is schematic, not metric";
 }}
 
 let maxTime = 8.0;
@@ -306,7 +306,7 @@ const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.4);
 fillLight.position.set(-9, 6, -8);
 scene.add(fillLight);
 
-// Subtle metric grid for forensic scale reference
+// Orientation grid only: the layout is a schematic, so the grid is NOT a metric scale
 const grid = new THREE.GridHelper(24, 24, 0x1e3a5f, 0x0f2544);
 grid.position.y = 0.005;
 grid.material.transparent = true;
@@ -322,7 +322,7 @@ const markerObjects = [];
 
 function eventColorHex(ev) {{
   if (ev.conflict_group) return EPI_COLORS.CONFLICT;
-  return EPI_COLORS[ev.epistemic_status] || EPI_COLORS.HYPOTHETICAL;
+  return EPI_COLORS[ev.epistemic_display || ev.epistemic_status] || EPI_COLORS.HYPOTHETICAL;
 }}
 
 events.forEach((ev, idx) => {{
@@ -331,7 +331,7 @@ events.forEach((ev, idx) => {{
   const p2 = new THREE.Vector3(Number(ev.dest_x || ev.pos_x || 0), 0.05, Number(ev.dest_z || ev.pos_z || 0));
   if (p1.distanceTo(p2) > 0.05) {{
     const lineGeo = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-    const mat = (ev.epistemic_status === "OBSERVED" && !ev.conflict_group)
+    const mat = ((ev.epistemic_display || ev.epistemic_status) === "OBSERVED" && !ev.conflict_group)
       ? new THREE.LineBasicMaterial({{ color: col, transparent: true, opacity: 0.9 }})
       : new THREE.LineDashedMaterial({{ color: col, dashSize: 0.25, gapSize: 0.14, transparent: true, opacity: 0.88 }});
     const line = new THREE.Line(lineGeo, mat);
@@ -350,6 +350,7 @@ events.forEach((ev, idx) => {{
 
 // Single Blender AnimationMixer authority
 let sceneMixer = null;
+const entityExtras = {{}};   // glTF extras of entity nodes (trace_id -> kind, object_class, epistemic)
 let primaryTargetNode = null;
 const sceneCams = sceneCfg.cameras || [];
 
@@ -369,15 +370,19 @@ function esc(s) {{
 function showInspector(ev) {{
   const box = document.getElementById("insp-body");
   if (!ev) return;
+  // HUD class = the class the spec / GLB carries (legacy_event_epistemic), never the raw stored value
+  const cls = ev.epistemic_display || ev.epistemic_status;
   const col = ev.conflict_group ? "#ef4444" : (
-    ev.epistemic_status === "OBSERVED" ? "#38bdf8" : (ev.epistemic_status === "ESTIMATED" ? "#3b82f6" : (ev.epistemic_status === "INFERRED" ? "#f59e0b" : "#a855f7"))
+    cls === "OBSERVED" ? "#38bdf8" : (cls === "ESTIMATED" ? "#3b82f6" : (cls === "INFERRED" ? "#f59e0b" : "#a855f7"))
   );
+  const gx = entityExtras[ev.entity_id];
+  const glbLine = gx ? `<div><b>3D entity (GLB):</b> ${{esc(gx.kind)}} · ${{esc(gx.object_class)}} · ${{esc(gx.epistemic)}}</div>` : "";
   box.innerHTML = `
     <div style="margin-bottom:4px;">
-      <span class="badge" style="background:${{col}}22; color:${{col}}; border:1px solid ${{col}};">${{esc(ev.epistemic_status)}}</span>
+      <span class="badge" style="background:${{col}}22; color:${{col}}; border:1px solid ${{col}};">${{esc(cls)}}</span>
       ${{ev.conflict_group ? `<span class="badge" style="background:#ef444433; color:#fca5a5; margin-left:4px;">CONFLICT</span>` : ""}}
     </div>
-    <div><b>Entity:</b> ${{esc(ev.entity_label)}}</div>
+    <div><b>Entity:</b> ${{esc(ev.entity_label)}}</div>${{glbLine}}
     <div><b>Action:</b> ${{esc(ev.action)}} ${{ev.target_object ? "(" + esc(ev.target_object) + ")" : ""}}</div>
     <div><b>Location:</b> ${{esc(ev.location)}}</div>
     <div><b>Time:</b> ${{esc(ev.time_label || ev.timestamp_sec + "s")}}</div>
@@ -514,6 +519,9 @@ async function boot() {{
       if (obj.isMesh) {{
         obj.castShadow = true;
         obj.receiveShadow = true;
+      }}
+      if (obj.userData && obj.userData.trace_type === "entity") {{
+        entityExtras[obj.userData.trace_id] = obj.userData;
       }}
       if (!primaryTargetNode && (obj.name.startsWith("ENT_") || obj.name.startsWith("Human_") || obj.name.startsWith("Entity_") || (obj.userData && obj.userData.trace_type === "entity"))) {{
         primaryTargetNode = obj;

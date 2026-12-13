@@ -129,7 +129,7 @@ class SpecTests(TempDatabaseCase):
     def test_calibrated_camera_gives_metric_positions_with_uncertainty(self):
         img = [[100, 700], [1200, 700], [1000, 300], [250, 300]]
         flr = [[0, 0], [6, 0], [5, 8], [1, 8]]
-        CAL.save_calibration("CAM-A", img, flr, (1280, 720))
+        CAL.save_calibration("CAM-A", img, flr, (1280, 720), source_id="SRC-A")   # owned by this case's source
         spec = SPEC.build_spec(["SRC-A"], quality="draft")
         e = spec["entities"][0]
         self.assertTrue(all(p["r"] is not None and p["r"] > 0 for p in e["samples"]))

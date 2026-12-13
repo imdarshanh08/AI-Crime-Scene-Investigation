@@ -1,0 +1,663 @@
+{
+ "generated_at": "2026-12-06T18:39:35+05:30",
+ "generator": "tools/presentation_cases/build_assets.py",
+ "notice": "Fictional demonstration cases. Genuine recordings are stock or research footage of STAGED scenes or unrelated real sounds/photos used as stand-ins; SYNTHETIC items were generated for these cases. No person is identified and no guilt is asserted.",
+ "cases": {
+  "JST": {
+   "investigation_id": "INV-DEMO-JEWELLERY-SHOP-THEFT",
+   "title": "Jewellery Shop Theft",
+   "folder": "INVESTIGATE/Jewellery_Shop_Theft"
+  },
+  "RB": {
+   "investigation_id": "INV-DEMO-RESIDENTIAL-BURGLARY",
+   "title": "Residential Burglary",
+   "folder": "INVESTIGATE/Residential_Burglary"
+  },
+  "MK": {
+   "title": "Missing Keys",
+   "folder": "FIND/Missing_Keys"
+  },
+  "MW": {
+   "title": "Missing Wallet",
+   "folder": "FIND/Missing_Wallet"
+  }
+ },
+ "recorded_start": {
+  "JST_CAM01_lobby": [
+   "2026-12-05T16:09:40+05:30",
+   "Lake View lobby, leaflet counter"
+  ],
+  "JST_CAM01_earlier": [
+   "2026-12-05T15:52:00+05:30",
+   "Lake View lobby, leaflet counter"
+  ],
+  "RB_CAM_gate": [
+   "2026-12-05T02:31:30+05:30",
+   "Flat, side gate"
+  ],
+  "RB_CAM12_living": [
+   "2026-12-05T02:32:30+05:30",
+   "Flat, living room (CAM 12)"
+  ],
+  "RB_CAM_stairway": [
+   "2026-12-05T02:33:20+05:30",
+   "Flat, stairway"
+  ]
+ },
+ "sources": {
+  "mixkit:31372": {
+   "kind": "GENUINE_STAGED_RECORDING",
+   "title": "Two thieves recorded on a security camera",
+   "source": "https://mixkit.co/free-stock-video/two-thieves-recorded-on-a-security-camera-31372/",
+   "download": "https://assets.mixkit.co/videos/31372/31372-720.mp4",
+   "licence": "Mixkit Stock Video Free License (free for commercial and non-commercial use, no attribution required; must not be redistributed as standalone stock) - https://mixkit.co/license/#videoFree",
+   "note": "Genuine camera recording of a STAGED (acted) scene - stock footage, not a real crime.",
+   "file": "_sources/mixkit/mixkit_31372.mp4",
+   "sha256": "50cc45dd49ff65b573eb2cbb705408805a0fec5d16a74b7fcb7e8dd9ef043d86",
+   "bytes": 7292416,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "mixkit:31377": {
+   "kind": "GENUINE_STAGED_RECORDING",
+   "title": "A man stealthily stealing artifacts from a house",
+   "source": "https://mixkit.co/free-stock-video/a-man-stealthily-stealing-artifacts-from-a-house-31377/",
+   "download": "https://assets.mixkit.co/videos/31377/31377-720.mp4",
+   "licence": "Mixkit Stock Video Free License (free for commercial and non-commercial use, no attribution required; must not be redistributed as standalone stock) - https://mixkit.co/license/#videoFree",
+   "note": "Genuine camera recording of a STAGED (acted) scene - stock footage, not a real crime.",
+   "file": "_sources/mixkit/mixkit_31377.mp4",
+   "sha256": "1b5f03ab6ba006f5a26f6cab1edd0b9daacc31b8cb3191be001571f021b6ce85",
+   "bytes": 4217582,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "mixkit:31380": {
+   "kind": "GENUINE_STAGED_RECORDING",
+   "title": "Mugger opening the lock at night",
+   "source": "https://mixkit.co/free-stock-video/mugger-opening-the-lock-at-night-31380/",
+   "download": "https://assets.mixkit.co/videos/31380/31380-720.mp4",
+   "licence": "Mixkit Stock Video Free License (free for commercial and non-commercial use, no attribution required; must not be redistributed as standalone stock) - https://mixkit.co/license/#videoFree",
+   "note": "Genuine camera recording of a STAGED (acted) scene - stock footage, not a real crime.",
+   "file": "_sources/mixkit/mixkit_31380.mp4",
+   "sha256": "810019db266ffc7e258f0368f873b8130a1bbc242a33d5d39ae1f4b779df80e2",
+   "bytes": 4980683,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "mixkit:22026": {
+   "kind": "GENUINE_STAGED_RECORDING",
+   "title": "Man checking his wallet on a train",
+   "source": "https://mixkit.co/free-stock-video/man-checking-his-wallet-on-a-train-22026/",
+   "download": "https://assets.mixkit.co/videos/22026/22026-720.mp4",
+   "licence": "Mixkit Stock Video Free License (free for commercial and non-commercial use, no attribution required; must not be redistributed as standalone stock) - https://mixkit.co/license/#videoFree",
+   "note": "Genuine camera recording of a STAGED (acted) scene - stock footage, not a real crime.",
+   "file": "_sources/mixkit/mixkit_22026.mp4",
+   "sha256": "b76b1a790fcb1c40dabcea3238ffaaf323eb481d46bc91787667eae54e847d46",
+   "bytes": 11470704,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "mixkit:12877": {
+   "kind": "GENUINE_STAGED_RECORDING",
+   "title": "Slow motion offer of house key and handshake",
+   "source": "https://mixkit.co/free-stock-video/slow-motion-offer-of-house-key-and-handshake-12877/",
+   "download": "https://assets.mixkit.co/videos/12877/12877-720.mp4",
+   "licence": "Mixkit Stock Video Free License (free for commercial and non-commercial use, no attribution required; must not be redistributed as standalone stock) - https://mixkit.co/license/#videoFree",
+   "note": "Genuine camera recording of a STAGED (acted) scene - stock footage, not a real crime.",
+   "file": "_sources/mixkit/mixkit_12877.mp4",
+   "sha256": "253d1c03155242d1e9ef8ee02014d973a79a4aacc7b8bfcfdc3391dca834d1d9",
+   "bytes": 5514314,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "commons:door_lock": {
+   "kind": "GENUINE_PHOTOGRAPH",
+   "title": "File:Door Lock Forced Entry Split Wood (53036530954).jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/6/6b/Door_Lock_Forced_Entry_Split_Wood_%2853036530954%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+   "page": "https://commons.wikimedia.org/wiki/File:Door_Lock_Forced_Entry_Split_Wood_(53036530954).jpg",
+   "licence": "CC BY 2.0",
+   "licence_url": "https://creativecommons.org/licenses/by/2.0",
+   "artist": "Tony Webster",
+   "file": "_sources/commons/commons_door_lock.jpg",
+   "sha256": "3b76494b9786f1afd568606c6c9e6461df71d9f5045892193ae4739e0c2475cd",
+   "bytes": 4603869,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "commons:laptop": {
+   "kind": "GENUINE_PHOTOGRAPH",
+   "title": "File:Computer mouse laptop and phone on a desk.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/c/c6/Computer_mouse_laptop_and_phone_on_a_desk.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+   "page": "https://commons.wikimedia.org/wiki/File:Computer_mouse_laptop_and_phone_on_a_desk.jpg",
+   "licence": "CC BY-SA 2.0",
+   "licence_url": "https://creativecommons.org/licenses/by-sa/2.0",
+   "artist": "Enoch Leung",
+   "file": "_sources/commons/commons_laptop.jpg",
+   "sha256": "b2a2b73d69e5712cf13d12c56250ea950bb4dc7823c337b252cd90e9912211a0",
+   "bytes": 1244439,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "commons:necklace": {
+   "kind": "GENUINE_PHOTOGRAPH",
+   "title": "File:Arc - silver necklace.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/8/86/Arc_-_silver_necklace.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+   "page": "https://commons.wikimedia.org/wiki/File:Arc_-_silver_necklace.jpg",
+   "licence": "CC BY-SA 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "artist": "W.carter",
+   "file": "_sources/commons/commons_necklace.jpg",
+   "sha256": "66ee73ebb215b0d8b24784d1e2609f3ab095a7efbc0f05fa440bd4727bb20009",
+   "bytes": 1366409,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "commons:keys": {
+   "kind": "GENUINE_PHOTOGRAPH",
+   "title": "File:KEYS .jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/9/95/KEYS_.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+   "page": "https://commons.wikimedia.org/wiki/File:KEYS_.jpg",
+   "licence": "CC BY-SA 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "artist": "Kid Keen 47",
+   "file": "_sources/commons/commons_keys.jpg",
+   "sha256": "8daf394ab76c99fda90e0ecc8e112a6b77d7779927cf3452054282029198a80b",
+   "bytes": 2043939,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "commons:wallet": {
+   "kind": "GENUINE_PHOTOGRAPH",
+   "title": "File:Leather bi-fold wallet by Eugene Pik (2021) 04.jpg",
+   "url": "https://upload.wikimedia.org/wikipedia/commons/c/ce/Leather_bi-fold_wallet_by_Eugene_Pik_%282021%29_04.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+   "page": "https://commons.wikimedia.org/wiki/File:Leather_bi-fold_wallet_by_Eugene_Pik_(2021)_04.jpg",
+   "licence": "CC BY-SA 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by-sa/4.0",
+   "artist": "Eugenepik",
+   "file": "_sources/commons/commons_wallet.jpg",
+   "sha256": "c3fb3c3ffc2573e692330e4ec9493cf7aac971a98eb458febf3464a12108e537",
+   "bytes": 575565,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "caviar:LeftBag_PickedUp": {
+   "kind": "GENUINE_CCTV_RESEARCH_RECORDING",
+   "title": "CAVIAR INRIA entrance lobby - LeftBag_PickedUp",
+   "source": "http://groups.inf.ed.ac.uk/vision/CAVIAR/CAVIARDATA1/",
+   "licence": "EC Funded CAVIAR project/IST 2001 37540 - footage made available for research use; cite: http://groups.inf.ed.ac.uk/vision/CAVIAR/CAVIARDATA1/",
+   "note": "Genuine ceiling-mounted wide-angle CCTV of acted scenarios (CAVIAR project).",
+   "file": "_sources/caviar/LeftBag_PickedUp.mpg",
+   "sha256": "39e1ad6e486460aaa2a99a7df55bc366f4d744620f4ce0f85195a9b251ce2aa2",
+   "bytes": 15941701,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "caviar:Browse1": {
+   "kind": "GENUINE_CCTV_RESEARCH_RECORDING",
+   "title": "CAVIAR INRIA entrance lobby - Browse1",
+   "source": "http://groups.inf.ed.ac.uk/vision/CAVIAR/CAVIARDATA1/",
+   "licence": "EC Funded CAVIAR project/IST 2001 37540 - footage made available for research use; cite: http://groups.inf.ed.ac.uk/vision/CAVIAR/CAVIARDATA1/",
+   "note": "Genuine ceiling-mounted wide-angle CCTV of acted scenarios (CAVIAR project).",
+   "file": "_sources/caviar/Browse1.mpg",
+   "sha256": "fafff382d83c7f091dc47396dee82159fb88c0d951b649b6f17afc2b0a914380",
+   "bytes": 12405350,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "esc50:footsteps": {
+   "kind": "GENUINE_ENVIRONMENTAL_RECORDING",
+   "title": "ESC-50 'footsteps' clip 1-155858-A-25.wav",
+   "source": "https://github.com/karolpiczak/ESC-50",
+   "licence": "ESC-50 (K. J. Piczak, 2015), clips from Freesound.org, CC BY-NC 3.0 - non-commercial use",
+   "file": "_sources/esc50/1-155858-A-25.wav",
+   "sha256": "cb90f52c7fe7d0d994941b2e6de555cb36e898fb49b52cc31f08401ac464e7c6",
+   "bytes": 441044,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  },
+  "esc50:dog": {
+   "kind": "GENUINE_ENVIRONMENTAL_RECORDING",
+   "title": "ESC-50 'dog' clip 1-100032-A-0.wav",
+   "source": "https://github.com/karolpiczak/ESC-50",
+   "licence": "ESC-50 (K. J. Piczak, 2015), clips from Freesound.org, CC BY-NC 3.0 - non-commercial use",
+   "file": "_sources/esc50/1-100032-A-0.wav",
+   "sha256": "f40a849a2375c8c63312a73dd2dd6c74007301fcc21b4be2ece29a642831e3d8",
+   "bytes": 441044,
+   "acquired_at": "2026-12-06T18:38:11+05:30"
+  }
+ },
+ "files": [
+  {
+   "file": "FIND/Missing_Keys/MK_footage_key_handover_mixkit12877.mp4",
+   "sha256": "253d1c03155242d1e9ef8ee02014d973a79a4aacc7b8bfcfdc3391dca834d1d9",
+   "bytes": 5514314,
+   "case": "Missing Keys",
+   "role": "FIND_FOOTAGE",
+   "modality": "CCTV",
+   "provenance": "GENUINE_STAGED_RECORDING",
+   "source_key": "mixkit:12877",
+   "description": "House keys handed from one person to another, then a handshake (close-up, handheld stock footage; not a fixed CCTV view)."
+  },
+  {
+   "file": "FIND/Missing_Keys/MK_reference_photo_keys.jpg",
+   "sha256": "8daf394ab76c99fda90e0ecc8e112a6b77d7779927cf3452054282029198a80b",
+   "bytes": 2043939,
+   "case": "Missing Keys",
+   "role": "FIND_REFERENCE_PHOTO",
+   "modality": "Photo",
+   "provenance": "GENUINE_PHOTOGRAPH",
+   "source_key": "commons:keys",
+   "description": "Reference photograph of a bunch of keys (stand-in for the owner's photo of the missing keys)."
+  },
+  {
+   "file": "FIND/Missing_Wallet/MW_footage_wallet_on_train_mixkit22026.mp4",
+   "sha256": "b76b1a790fcb1c40dabcea3238ffaaf323eb481d46bc91787667eae54e847d46",
+   "bytes": 11470704,
+   "case": "Missing Wallet",
+   "role": "FIND_FOOTAGE",
+   "modality": "CCTV",
+   "provenance": "GENUINE_STAGED_RECORDING",
+   "source_key": "mixkit:22026",
+   "description": "A man on a train takes out a brown wallet, checks it and puts it away (stock footage, not CCTV)."
+  },
+  {
+   "file": "FIND/Missing_Wallet/MW_reference_photo_wallet.jpg",
+   "sha256": "c3fb3c3ffc2573e692330e4ec9493cf7aac971a98eb458febf3464a12108e537",
+   "bytes": 575565,
+   "case": "Missing Wallet",
+   "role": "FIND_REFERENCE_PHOTO",
+   "modality": "Photo",
+   "provenance": "GENUINE_PHOTOGRAPH",
+   "source_key": "commons:wallet",
+   "description": "Reference photograph of a leather bi-fold wallet (stand-in for the owner's photo)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/01_CCTV/JST_CAM01_lobby_counter_ORIGINAL.mpg",
+   "sha256": "39e1ad6e486460aaa2a99a7df55bc366f4d744620f4ce0f85195a9b251ce2aa2",
+   "bytes": 15941701,
+   "case": "Jewellery Shop Theft",
+   "role": "CCTV_ORIGINAL",
+   "modality": "CCTV",
+   "key": "JST_CAM01_lobby",
+   "provenance": "GENUINE_CCTV_RESEARCH_RECORDING",
+   "source_key": "caviar:LeftBag_PickedUp",
+   "description": "Ceiling camera over the lobby: a person sets a black bag down at the leaflet counter (about 18-20 s); a person picks it up (about 39-41 s) and walks out (42-45 s)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/01_CCTV/JST_CAM01_lobby_earlier_recording_ORIGINAL.mpg",
+   "sha256": "fafff382d83c7f091dc47396dee82159fb88c0d951b649b6f17afc2b0a914380",
+   "bytes": 12405350,
+   "case": "Jewellery Shop Theft",
+   "role": "CCTV_ADDITIONAL",
+   "modality": "CCTV",
+   "key": "JST_CAM01_earlier",
+   "provenance": "GENUINE_CCTV_RESEARCH_RECORDING",
+   "source_key": "caviar:Browse1",
+   "description": "Same lobby camera, a different recording session: people walk through and browse leaflets. Its timing relative to the theft is assigned by the fictional scenario."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/02_ALTERED/JST_CAM01_lobby_counter_ALTERED_segment_removed.mp4",
+   "sha256": "38d1140be091db1d96a54dc6145e365bff6569e95933c495bc2df23bbd9870de",
+   "bytes": 16818227,
+   "case": "Jewellery Shop Theft",
+   "role": "CCTV_ALTERED",
+   "modality": "CCTV",
+   "key": "JST_CAM01_altered",
+   "provenance": "CONTROLLED_DERIVATIVE",
+   "derived_from": "01_CCTV/JST_CAM01_lobby_counter_ORIGINAL.mpg",
+   "derived_from_sha256": "39e1ad6e486460aaa2a99a7df55bc366f4d744620f4ce0f85195a9b251ce2aa2",
+   "alteration": "Segment removal: every frame from 38.5 s to 42.5 s (100 frames at 25 fps) removed - the moment the bag is picked up - then the remainder re-encoded to H.264 MP4.",
+   "tool": "PyAV 18.1 (libx264, CRF 18, preset medium, yuv420p, source frame rate) via build_assets.video_remove_segment",
+   "tool_details": {},
+   "purpose": "Show that a shortened 'copy' hides the pickup and that the forensic examination and original-recording comparison (Option C Mode 3) report the discontinuity.",
+   "expected_differences": "4.0 s shorter; the bag is visible at the counter and then absent with no pickup shown; the person jumps position at the cut; container/codec differ (MPEG-1 PS -> H.264 MP4)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/03_PHOTOS/JST_PHOTO01_still_bag_at_counter_t19s.png",
+   "sha256": "eee3527cf210bac2ce44a294afb36d6bdda2bbb21f8b1959c16f067157360b87",
+   "bytes": 214703,
+   "case": "Jewellery Shop Theft",
+   "role": "SCENE_STILL",
+   "modality": "Photo",
+   "provenance": "DERIVED_STILL",
+   "derived_from": "01_CCTV/JST_CAM01_lobby_counter_ORIGINAL.mpg",
+   "derived_from_sha256": "39e1ad6e486460aaa2a99a7df55bc366f4d744620f4ce0f85195a9b251ce2aa2",
+   "description": "Still frame at 19.5 s of the original lobby recording (bag at counter)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/03_PHOTOS/JST_PHOTO02_still_bag_pickup_t40s.png",
+   "sha256": "2c1d474b25bc5b85cd5ac9d98a2421e033415153ff0205504c57e0f8915fea29",
+   "bytes": 219984,
+   "case": "Jewellery Shop Theft",
+   "role": "SCENE_STILL",
+   "modality": "Photo",
+   "provenance": "DERIVED_STILL",
+   "derived_from": "01_CCTV/JST_CAM01_lobby_counter_ORIGINAL.mpg",
+   "derived_from_sha256": "39e1ad6e486460aaa2a99a7df55bc366f4d744620f4ce0f85195a9b251ce2aa2",
+   "description": "Still frame at 40.0 s of the original lobby recording (pickup)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/03_PHOTOS/JST_PHOTO03_catalogue_silver_necklace_ORIGINAL.jpg",
+   "sha256": "66ee73ebb215b0d8b24784d1e2609f3ab095a7efbc0f05fa440bd4727bb20009",
+   "bytes": 1366409,
+   "case": "Jewellery Shop Theft",
+   "role": "OBJECT_PHOTO",
+   "modality": "Photo",
+   "provenance": "GENUINE_PHOTOGRAPH",
+   "source_key": "commons:necklace",
+   "description": "Catalogue-style photograph of a silver necklace (stand-in for the shop's photo of the stolen stock; camera EXIF intact)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/03_PHOTOS/JST_PHOTO03_catalogue_silver_necklace_ALTERED_region_edit.jpg",
+   "sha256": "ae763815dde0ebe9718f21b9cd830516c76b5688261572e832c11aa2452fef47",
+   "bytes": 467717,
+   "case": "Jewellery Shop Theft",
+   "role": "OBJECT_PHOTO_ALTERED",
+   "modality": "Photo",
+   "provenance": "CONTROLLED_DERIVATIVE",
+   "derived_from": "03_PHOTOS/JST_PHOTO03_catalogue_silver_necklace_ORIGINAL.jpg",
+   "derived_from_sha256": "66ee73ebb215b0d8b24784d1e2609f3ab095a7efbc0f05fa440bd4727bb20009",
+   "alteration": "Copy-move region edit: the pendant bar region copied and pasted onto the plain background below the chain (a second pendant appears), then saved as JPEG quality 90 with the original EXIF re-attached.",
+   "tool": "Pillow 13 via build_assets.image_region_clone",
+   "tool_details": {
+    "source_box": [
+     825,
+     801,
+     1475,
+     1025
+    ],
+    "target_box": [
+     1550,
+     1096,
+     2200,
+     1320
+    ],
+    "jpeg_quality": 90,
+    "exif_preserved": true
+   },
+   "purpose": "Exercise Error Level Analysis / noise screening on a locally edited, re-compressed photograph.",
+   "expected_differences": "A second, duplicated pendant region with a hard rectangular boundary; whole image re-compressed; EXIF camera fields unchanged (so EXIF alone does not reveal the edit)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/04_AUDIO/JST_AUD01_owner_phone_report_SYNTHETIC_ORIGINAL.wav",
+   "sha256": "372d0b71d764b24ccc19cf40a2509e4a73bd2559ead704d8fbbd168ca655863f",
+   "bytes": 2921228,
+   "case": "Jewellery Shop Theft",
+   "role": "AUDIO_ORIGINAL",
+   "modality": "Audio",
+   "provenance": "SYNTHETIC",
+   "description": "SYNTHETIC speech (Microsoft Edge neural TTS voice en-IN-NeerjaNeural via edge-tts 7.4.2): the fictional shop manager's phone report. 44.1 kHz mono 16-bit WAV.",
+   "transcript": "Hello, I am calling from Meera Silver Works on the ground floor of the Lake View office building. I want to report a theft. Our courier brought a black bag with twelve silver necklaces at about ten past four this afternoon. He put the bag down at the leaflet counter in the lobby while he asked for directions. When he turned back, the bag was gone. There is a camera above the lobby. Please send someone to collect the recording."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/04_AUDIO/JST_AUD01_owner_phone_report_SYNTHETIC_ALTERED_duplicated_phrase.wav",
+   "sha256": "b04104ec4ca0a59e520eafae109908a0107a5252cdc01877d2a8706b90a60c3a",
+   "bytes": 3152312,
+   "case": "Jewellery Shop Theft",
+   "role": "AUDIO_ALTERED",
+   "modality": "Audio",
+   "provenance": "CONTROLLED_DERIVATIVE",
+   "derived_from": "04_AUDIO/JST_AUD01_owner_phone_report_SYNTHETIC_ORIGINAL.wav",
+   "derived_from_sha256": "372d0b71d764b24ccc19cf40a2509e4a73bd2559ead704d8fbbd168ca655863f",
+   "alteration": "Duplication splice: the sentence 'When he turned back, the bag was gone.' copied sample-for-sample and inserted again just before 'Please send someone...', hard cuts at both joins.",
+   "tool": "NumPy sample copy via build_assets.audio_duplicate (word timings from edge-tts WordBoundary events)",
+   "tool_details": {
+    "copied_from_s": [
+     22.825,
+     25.445
+    ],
+    "inserted_at_s": 29.158,
+    "samples_inserted": 115542,
+    "sample_rate": 44100,
+    "join": "hard cut, sample-identical copy"
+   },
+   "purpose": "Exercise duplicate-segment and discontinuity checks of the audio examination.",
+   "expected_differences": "Longer by the copied sentence; one sentence heard twice; sample-identical repeated segment; abrupt joins."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/04_AUDIO/JST_AUD02_lobby_footsteps_ESC50.wav",
+   "sha256": "cb90f52c7fe7d0d994941b2e6de555cb36e898fb49b52cc31f08401ac464e7c6",
+   "bytes": 441044,
+   "case": "Jewellery Shop Theft",
+   "role": "AUDIO_ENVIRONMENTAL",
+   "modality": "Audio",
+   "provenance": "GENUINE_ENVIRONMENTAL_RECORDING",
+   "source_key": "esc50:footsteps",
+   "description": "Genuine 5 s recording of footsteps (ESC-50 class 'footsteps'), used as a stand-in for a lobby microphone recording."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/05_WRITTEN/JST_DOC01_incident_narrative_SYNTHETIC.txt",
+   "sha256": "a6f0e173092cd672150faa0f2ee3097dbb1c8467c4d8329f62d260fdebc2745e",
+   "bytes": 1174,
+   "case": "Jewellery Shop Theft",
+   "role": "WRITTEN_TEXT",
+   "modality": "Text",
+   "provenance": "SYNTHETIC",
+   "description": "INCIDENT NARRATIVE - Jewellery Shop Theft"
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/05_WRITTEN/JST_DOC01_incident_narrative_SYNTHETIC.png",
+   "sha256": "081b18813c5a220bd8066e510fc5277c3bc5d747a9cd3e09295ec6b639348e02",
+   "bytes": 131210,
+   "case": "Jewellery Shop Theft",
+   "role": "WRITTEN_DOCUMENT_IMAGE",
+   "modality": "Photo",
+   "provenance": "SYNTHETIC",
+   "description": "INCIDENT NARRATIVE - Jewellery Shop Theft (rendered page image for Document Forensics)",
+   "transcript": "Fictional demonstration case. Prepared for a TRACE-AI college demonstration.\n\nOn Saturday 5 December 2026 at about 16:10 a courier delivering a consignment of twelve silver necklaces to Meera Silver Works (a fictional jewellery shop on the ground floor of the Lake View office building) set a black bag down beside the leaflet counter in the building's entrance lobby while asking for directions.\nAbout twenty seconds later a person walked to the counter, picked up the bag and walked out of the camera's view towards the lobby exit. The courier reported the bag missing at about 16:25.\nThe lobby is covered by one ceiling-mounted wide-angle camera (CAM-01). The building manager supplied the original recording. A second copy of the same recording, later received on a USB drive from a facility contractor, is shorter than the original and is to be examined for alteration.\nWhether the person who picked up the bag is the same person who set it down cannot be determined from the footage. No person has been identified.\nItems reported missing: one black bag containing twelve silver necklaces (see catalogue photograph)."
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/05_WRITTEN/JST_DOC02_witness_statement_SYNTHETIC.txt",
+   "sha256": "3a7220a7dfbd326989f5f2c2cdc0698c8d8193e06035beb4ed008bac0999bfe2",
+   "bytes": 675,
+   "case": "Jewellery Shop Theft",
+   "role": "WRITTEN_TEXT",
+   "modality": "Text",
+   "provenance": "SYNTHETIC",
+   "description": "WITNESS STATEMENT - lobby security guard (witness W1)"
+  },
+  {
+   "file": "INVESTIGATE/Jewellery_Shop_Theft/05_WRITTEN/JST_DOC02_witness_statement_SYNTHETIC.png",
+   "sha256": "01e2e5538249b0e32dad04d8d1d9be8c2d31892beffe0eaa46c56ea180c786cd",
+   "bytes": 87027,
+   "case": "Jewellery Shop Theft",
+   "role": "WRITTEN_DOCUMENT_IMAGE",
+   "modality": "Photo",
+   "provenance": "SYNTHETIC",
+   "description": "WITNESS STATEMENT - lobby security guard (witness W1) (rendered page image for Document Forensics)",
+   "transcript": "Fictional demonstration statement.\n\nI was on duty at the lobby desk on 5 December 2026 from 14:00. At about 16:10 a man with a black bag came to the leaflet counter and asked me the way to the jewellery shop. He set the bag down next to the counter while I pointed to the corridor.\nI then answered a telephone call at the desk. When I looked up again the courier was asking where his bag was. I did not see who took it. I did not see anyone running.\nI told the building manager to keep the camera recording. I did not copy or edit the recording myself.\nSigned: W1 (lobby security guard), 5 December 2026, 17:05."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/01_CCTV/RB_CAM12_living_room_ORIGINAL.mp4",
+   "sha256": "50cc45dd49ff65b573eb2cbb705408805a0fec5d16a74b7fcb7e8dd9ef043d86",
+   "bytes": 7292416,
+   "case": "Residential Burglary",
+   "role": "CCTV_ORIGINAL",
+   "modality": "CCTV",
+   "key": "RB_CAM12_living",
+   "provenance": "GENUINE_STAGED_RECORDING",
+   "source_key": "mixkit:31372",
+   "description": "Fixed security camera 'CAM 12' (burned-in clock 02:32:30-02:32:51): two people with face coverings enter the living room, fill a black backpack from the table and take a flat object."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/01_CCTV/RB_CAM_gate_lock_ORIGINAL.mp4",
+   "sha256": "810019db266ffc7e258f0368f873b8130a1bbc242a33d5d39ae1f4b779df80e2",
+   "bytes": 4980683,
+   "case": "Residential Burglary",
+   "role": "CCTV_ADDITIONAL",
+   "modality": "CCTV",
+   "key": "RB_CAM_gate",
+   "provenance": "GENUINE_STAGED_RECORDING",
+   "source_key": "mixkit:31380",
+   "description": "Close-up at night: a person with a covered face works on a gate lock (same stock production series; handheld, not a fixed CCTV view)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/01_CCTV/RB_CAM_stairway_ORIGINAL.mp4",
+   "sha256": "1b5f03ab6ba006f5a26f6cab1edd0b9daacc31b8cb3191be001571f021b6ce85",
+   "bytes": 4217582,
+   "case": "Residential Burglary",
+   "role": "CCTV_ADDITIONAL",
+   "modality": "CCTV",
+   "key": "RB_CAM_stairway",
+   "provenance": "GENUINE_STAGED_RECORDING",
+   "source_key": "mixkit:31377",
+   "description": "Fixed view of a spiral stairway: a person with a covered face carrying a backpack moves down the stairs (same stock production series)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/02_ALTERED/RB_CAM12_living_room_ALTERED_segment_removed.mp4",
+   "sha256": "bf116505eb79b3c345769f1c5f4ad2aaec19c63cc5d44370440f4b0cab97b72c",
+   "bytes": 3031364,
+   "case": "Residential Burglary",
+   "role": "CCTV_ALTERED",
+   "modality": "CCTV",
+   "key": "RB_CAM12_altered",
+   "provenance": "CONTROLLED_DERIVATIVE",
+   "derived_from": "01_CCTV/RB_CAM12_living_room_ORIGINAL.mp4",
+   "derived_from_sha256": "50cc45dd49ff65b573eb2cbb705408805a0fec5d16a74b7fcb7e8dd9ef043d86",
+   "alteration": "Segment removal: every frame from 8.0 s to 12.0 s (96 frames at 24 fps) removed, then the remainder re-encoded to H.264 MP4.",
+   "tool": "PyAV 18.1 (libx264, CRF 18, preset medium, yuv420p, source frame rate) via build_assets.video_remove_segment",
+   "tool_details": {},
+   "purpose": "Show a shortened copy whose burned-in clock visibly jumps, and the forensic examination / original comparison of the gap.",
+   "expected_differences": "4.0 s shorter; burned-in clock jumps from about 02:32:38 to 02:32:42; people jump position at the cut; re-encoded (different bitrate/GOP)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/03_PHOTOS/RB_PHOTO01_forced_door_lock_ORIGINAL.jpg",
+   "sha256": "3b76494b9786f1afd568606c6c9e6461df71d9f5045892193ae4739e0c2475cd",
+   "bytes": 4603869,
+   "case": "Residential Burglary",
+   "role": "SCENE_PHOTO",
+   "modality": "Photo",
+   "provenance": "GENUINE_PHOTOGRAPH",
+   "source_key": "commons:door_lock",
+   "description": "Photograph of a door lock forced with split wood (camera EXIF intact; stand-in for the scene photograph of the front door)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/03_PHOTOS/RB_PHOTO01_forced_door_lock_ALTERED_exif_date.jpg",
+   "sha256": "92744645f0207ca3c5d94421791c665bda4303165048145331651cb2d5e5c924",
+   "bytes": 4603869,
+   "case": "Residential Burglary",
+   "role": "SCENE_PHOTO_ALTERED",
+   "modality": "Photo",
+   "provenance": "CONTROLLED_DERIVATIVE",
+   "derived_from": "03_PHOTOS/RB_PHOTO01_forced_door_lock_ORIGINAL.jpg",
+   "derived_from_sha256": "3b76494b9786f1afd568606c6c9e6461df71d9f5045892193ae4739e0c2475cd",
+   "alteration": "Metadata modification: EXIF DateTimeOriginal overwritten in place from '2014:03:13 18:57:54' to '2026:12:05 03:05:00' (19 ASCII bytes at offset 670); image data and all other bytes unchanged.",
+   "tool": "byte-level EXIF patch via build_assets.exif_patch_dto",
+   "tool_details": {
+    "byte_offset": 670,
+    "old_DateTimeOriginal": "2014:03:13 18:57:54",
+    "new_DateTimeOriginal": "2026:12:05 03:05:00"
+   },
+   "purpose": "Exercise EXIF extraction: a capture date made to fit the incident night while the other EXIF dates and the camera model still point to the original capture.",
+   "expected_differences": "Same pixels and dimensions; different SHA-256; DateTimeOriginal disagrees with DateTime and DateTimeDigitized; camera model (iPhone 5) predates the claimed 2026 date by years."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/03_PHOTOS/RB_PHOTO02_still_living_room_t01s.png",
+   "sha256": "9d8e0978d8b4e96ed600be5baa1d488022aa751436f0ad34e53af1154af95706",
+   "bytes": 585331,
+   "case": "Residential Burglary",
+   "role": "SCENE_STILL",
+   "modality": "Photo",
+   "provenance": "DERIVED_STILL",
+   "derived_from": "01_CCTV/RB_CAM12_living_room_ORIGINAL.mp4",
+   "derived_from_sha256": "50cc45dd49ff65b573eb2cbb705408805a0fec5d16a74b7fcb7e8dd9ef043d86",
+   "description": "Still frame at 1.0 s of CAM 12 (two people entering; phone on table)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/03_PHOTOS/RB_PHOTO03_still_laptop_taken_t20s.png",
+   "sha256": "e3398744328203ec63832d2e8c917128790b6fe50119d6772b3dacb24354c0d5",
+   "bytes": 694079,
+   "case": "Residential Burglary",
+   "role": "SCENE_STILL",
+   "modality": "Photo",
+   "provenance": "DERIVED_STILL",
+   "derived_from": "01_CCTV/RB_CAM12_living_room_ORIGINAL.mp4",
+   "derived_from_sha256": "50cc45dd49ff65b573eb2cbb705408805a0fec5d16a74b7fcb7e8dd9ef043d86",
+   "description": "Still frame at 20.0 s of CAM 12 (flat object lifted from the table)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/03_PHOTOS/RB_PHOTO04_reference_laptop_and_phone.jpg",
+   "sha256": "b2a2b73d69e5712cf13d12c56250ea950bb4dc7823c337b252cd90e9912211a0",
+   "bytes": 1244439,
+   "case": "Residential Burglary",
+   "role": "OBJECT_PHOTO",
+   "modality": "Photo",
+   "provenance": "GENUINE_PHOTOGRAPH",
+   "source_key": "commons:laptop",
+   "description": "Photograph of a laptop, mouse and phone on a desk (stand-in for the occupants' photo of the stolen items)."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/04_AUDIO/RB_AUD01_neighbour_voice_message_SYNTHETIC_ORIGINAL.wav",
+   "sha256": "096952b3412af1769ca76bacfbf822b05ee6b186b41f749f8ec0acb708b42d97",
+   "bytes": 3213348,
+   "case": "Residential Burglary",
+   "role": "AUDIO_ORIGINAL",
+   "modality": "Audio",
+   "provenance": "SYNTHETIC",
+   "description": "SYNTHETIC speech (edge-tts voice en-IN-PrabhatNeural): the fictional neighbour's voice message. 44.1 kHz mono 16-bit WAV.",
+   "transcript": "Hi, this is your neighbour from number fourteen. Last night at around half past two I woke up because the dog was barking. From my window I saw two people in dark clothes and face coverings near your side gate. One of them was carrying a black backpack, and the other one was holding something flat, like a laptop. They walked towards the main road and I lost sight of them. I did not see their faces. Please call me back when you can."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/04_AUDIO/RB_AUD01_neighbour_voice_message_SYNTHETIC_ALTERED_words_removed.wav",
+   "sha256": "1af4c41fec9f54f500dd0f135a926f57d0ccee20896b680116b173902ceca530",
+   "bytes": 2926698,
+   "case": "Residential Burglary",
+   "role": "AUDIO_ALTERED",
+   "modality": "Audio",
+   "provenance": "CONTROLLED_DERIVATIVE",
+   "derived_from": "04_AUDIO/RB_AUD01_neighbour_voice_message_SYNTHETIC_ORIGINAL.wav",
+   "derived_from_sha256": "096952b3412af1769ca76bacfbf822b05ee6b186b41f749f8ec0acb708b42d97",
+   "alteration": "Segment removal: the words 'two people in dark clothes and face coverings' cut out, hard join.",
+   "tool": "NumPy slice via build_assets.audio_remove (word timings from edge-tts WordBoundary events)",
+   "tool_details": {
+    "removed_from_s": 11.985,
+    "removed_to_s": 15.235,
+    "samples_removed": 143325,
+    "sample_rate": 44100,
+    "join": "hard cut, no crossfade"
+   },
+   "purpose": "Exercise discontinuity / splice indicators and show how removing a phrase changes the meaning of a statement (transcript comparison).",
+   "expected_differences": "About 2.5 s shorter; the transcript no longer says how many people were seen; abrupt join inside a sentence."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/04_AUDIO/RB_AUD02_dog_barking_ESC50.wav",
+   "sha256": "f40a849a2375c8c63312a73dd2dd6c74007301fcc21b4be2ece29a642831e3d8",
+   "bytes": 441044,
+   "case": "Residential Burglary",
+   "role": "AUDIO_ENVIRONMENTAL",
+   "modality": "Audio",
+   "provenance": "GENUINE_ENVIRONMENTAL_RECORDING",
+   "source_key": "esc50:dog",
+   "description": "Genuine 5 s recording of a dog barking (ESC-50 class 'dog'), stand-in for the neighbour's phone recording of the barking dog."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/05_WRITTEN/RB_DOC01_incident_narrative_SYNTHETIC.txt",
+   "sha256": "54069dfee50273baa10511b392816bd059fff9d4ee4d6796c669041ba5f828ff",
+   "bytes": 1046,
+   "case": "Residential Burglary",
+   "role": "WRITTEN_TEXT",
+   "modality": "Text",
+   "provenance": "SYNTHETIC",
+   "description": "INCIDENT NARRATIVE - Residential Burglary"
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/05_WRITTEN/RB_DOC01_incident_narrative_SYNTHETIC.png",
+   "sha256": "4d2659613991efa1cba19d6f307d642eac8f5b75b972d603e13636a4318dcfe7",
+   "bytes": 119085,
+   "case": "Residential Burglary",
+   "role": "WRITTEN_DOCUMENT_IMAGE",
+   "modality": "Photo",
+   "provenance": "SYNTHETIC",
+   "description": "INCIDENT NARRATIVE - Residential Burglary (rendered page image for Document Forensics)",
+   "transcript": "Fictional demonstration case. Prepared for a TRACE-AI college demonstration.\n\nOn the night of 4 to 5 December 2026 the occupants of a ground-floor flat were away. In the morning they found the front door lock forced and a laptop, a mobile phone and other small items missing from the living-room table.\nThe flat has three cameras: a side-gate camera, the living-room camera CAM 12 (burned-in clock) and a stairway camera. CAM 12 shows two people with face coverings in the living room from 02:32:30, putting items into a black backpack and taking a flat object resembling a laptop. The gate camera shows a person working on a lock; the stairway camera shows a person carrying a backpack.\nA neighbour left a voice message describing two people near the side gate at about 02:30.\nA copy of the CAM 12 recording forwarded through a messaging app is about four seconds shorter than the original and is to be examined for alteration.\nNo person has been identified. Faces are covered in all footage."
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/05_WRITTEN/RB_DOC02_witness_statement_SYNTHETIC.txt",
+   "sha256": "980244fe7abb30cb5178ede3c25d1ab1619b36505e07ae43dbfbffd322341113",
+   "bytes": 621,
+   "case": "Residential Burglary",
+   "role": "WRITTEN_TEXT",
+   "modality": "Text",
+   "provenance": "SYNTHETIC",
+   "description": "WITNESS STATEMENT - neighbour (witness W2)"
+  },
+  {
+   "file": "INVESTIGATE/Residential_Burglary/05_WRITTEN/RB_DOC02_witness_statement_SYNTHETIC.png",
+   "sha256": "6306fcee55782bc2d4886fed44daedeb7d4a009ada88ae761cc8b1c920291575",
+   "bytes": 85239,
+   "case": "Residential Burglary",
+   "role": "WRITTEN_DOCUMENT_IMAGE",
+   "modality": "Photo",
+   "provenance": "SYNTHETIC",
+   "description": "WITNESS STATEMENT - neighbour (witness W2) (rendered page image for Document Forensics)",
+   "transcript": "Fictional demonstration statement.\n\nI live at number 14, next door. On the night of 4 to 5 December 2026 at about 02:30 I woke up because the dog was barking.\nFrom my bedroom window I saw two people in dark clothes with their faces covered near the side gate of the flat. One carried a black backpack; the other held something flat, like a laptop.\nThey walked towards the main road and I lost sight of them. I did not see their faces and I cannot identify them. I left a voice message for the occupants the next morning.\nSigned: W2 (neighbour), 5 December 2026, 09:40."
+  }
+ ]
+}

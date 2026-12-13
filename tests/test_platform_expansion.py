@@ -520,7 +520,7 @@ class TestTraceAIPlatform(unittest.TestCase):
         seeded_footage = db_manager.save_find_footage(
             environment="HOME",
             filename="mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
-            file_path="C:\\CrimeInvestigationAI\\outputs\\find_evidence\\home\\20261119_213417_mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
+            file_path="D:\\CrimeInvestigationAI\\outputs\\find_evidence\\home\\20261119_213417_mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
             file_size_mb=4.2,
             duration_sec=21.46,
             camera_id="CAM-HOME-01",
@@ -541,7 +541,7 @@ class TestTraceAIPlatform(unittest.TestCase):
             frames_analyzed=107,
             frames_total=536,
             footage_id=hist_fid,
-            file_path="C:\\CrimeInvestigationAI\\outputs\\find_evidence\\home\\20261119_213417_mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
+            file_path="D:\\CrimeInvestigationAI\\outputs\\find_evidence\\home\\20261119_213417_mixkit-two-thieves-recorded-on-a-security-camera-31372-hd-ready.mp4",
         )
 
         try:

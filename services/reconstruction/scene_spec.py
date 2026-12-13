@@ -151,8 +151,15 @@ def _calibration_decisions(sources: List[Dict[str, Any]]):
     owners = db_manager.get_record_cases([c.get("source_id") for c in cals.values()])
     usable, excluded = {}, {}
     for camera, c in cals.items():
-        if owners.get(str(c.get("source_id") or ""), set()) - cases:
+        own = owners.get(str(c.get("source_id") or ""), set())
+        if own - cases:
             continue                                  # another investigation's calibration: not shown at all
+        if not own:
+            # No recorded owner (no source ID, or the source is gone): it cannot be shown to belong to this case.
+            if any(s.get("camera_id") == camera for s in sources):
+                excluded[camera] = ("calibration has no recorded source in this investigation "
+                                    f"(source '{c.get('source_id') or 'not recorded'}'); recalibrate on this case's recording")
+            continue
         why = _resolution_mismatch(c, sources)
         if why:
             excluded[camera] = why
@@ -164,6 +171,12 @@ def _calibration_decisions(sources: List[Dict[str, Any]]):
 def calibration_exclusions(sources: List[Dict[str, Any]]) -> Dict[str, str]:
     """Calibrations of this case that are NOT applied to these recordings, with the reason."""
     return _calibration_decisions(sources)[1]
+
+
+def _preset_setting(preset: str) -> Dict[str, Any]:
+    from services.reconstruction.scene_builder import preset_setting
+
+    return preset_setting(preset)
 
 
 def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard", title: str = "",
@@ -318,6 +331,14 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
         })
     # Tracks whose every evidence record an investigator rejected are not reconstructed.
     entities = [e for e in entities if not (e["evidence_samples"] and e["rejected_samples"] == e["evidence_samples"])]
+    # Elevated objects (traffic light, stop sign ...): the box bottom is not a floor contact, so no floor position.
+    from services.reconstruction.spec_validation import NON_GROUND_CLASSES
+
+    not_drawn = [{"entity_id": e["entity_id"], "label": e["label"], "object_class": e["object_class"],
+                  "reason": "elevated object: the bottom of its image box is not a floor contact point, so it has "
+                            "no floor position (timeline only)"}
+                 for e in entities if str(e["object_class"]).lower() in NON_GROUND_CLASSES]
+    entities = [e for e in entities if str(e["object_class"]).lower() not in NON_GROUND_CLASSES]
     entities.sort(key=lambda e: (-e["duration_s"], e["entity_id"]))
     dropped = max(len(entities) - max_entities, 0)
     entities = entities[:max_entities]
@@ -340,7 +361,7 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
             if (sid, tid) in ent_tracks:
                 continue
             cls = pts[0]["object_class"]
-            if _kind(cls) != "object":
+            if _kind(cls) != "object" or str(cls).lower() in NON_GROUND_CLASSES:
                 tracker_only += 1          # a person/vehicle with no evidence record: not drawn
                 continue
             if len(pts) < 3:
@@ -420,6 +441,8 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
                                  if preset else "Floors are drawn only where cameras see; walls are not drawn because "
                                                 "they were not measured. Furniture blocks are detected objects at "
                                                 "estimated positions with generic sizes.")},
+        "scene_setting": (_preset_setting(preset) if preset else
+                          {"preset": "", "setting": "unspecified", "allowed_kinds": ["person", "vehicle", "object"]}),
         "provenance": {"generated_at": datetime.now().isoformat(timespec="seconds"),
                        "sources": [s["source_id"] for s in sources],
                        "trajectory_runs": {sid: {k: info[k] for k in ("run_id", "evidence_match_rate", "evidence_checked",
@@ -427,6 +450,7 @@ def build_spec(source_ids: Optional[List[str]] = None, quality: str = "standard"
                                            for sid, info in dense_info.items()},
                        "calibrated_cameras": sorted(c["camera_id"] for c in cameras if c["calibrated"]),
                        "entities_not_shown": dropped, "tracker_only_tracks_not_shown": tracker_only,
+                       "entities_not_drawn": not_drawn,
                        "orphan_associations_ignored": orphan_links, "gap_threshold_s": GAP_S},
     }
     spec["recon_id"] = "RECON3D-" + spec_hash(spec)[:12].upper()
@@ -466,32 +490,118 @@ def _sample(scene_time, sid, t_src, proj, bbox, conf, rec, frame_idx=None) -> Di
             "review": ((rec or {}).get("Review Status") or "Pending") if rec else ""}
 
 
+NARRATIVE_SOURCES = {"TEXT_NARRATIVE", "VOICE_NARRATIVE"}
+SCHEMATIC_VEHICLE_SCALE = 0.4
+# narrative actions that have an explicit, labelled HYPOTHETICAL clip in the compiler (_NARR_CLIP)
+NARRATIVE_CLIP_ACTIONS = ("picks_up", "drops", "exits", "runs", "stops")
+
+
+def legacy_event_epistemic(ev: Dict[str, Any]) -> str:
+    """Epistemic class of a legacy Event3D as the spec, the GLB and the viewer HUD show it.
+
+    Legacy event positions are projected or narrated, never pixel observations, so a stored
+    OBSERVED is shown as ESTIMATED (the original frame itself stays OBSERVED evidence).
+    """
+    raw, _ = normalize_epistemic_class(ev.get("epistemic_status"), fallback=HYPOTHETICAL)
+    return ESTIMATED if raw == OBSERVED else raw
+
+
+def legacy_object_class(ev: Dict[str, Any]) -> str:
+    """Original detector class of a legacy event (kept so a traffic light is never called a person)."""
+    oc = str(ev.get("object_class") or "").strip().lower()
+    if oc:
+        return oc
+    et = str(ev.get("entity_type") or "person").strip().lower()
+    if et == "person":
+        return "person"
+    if str(ev.get("source_type") or "") == "CCTV":
+        if ev.get("target_object"):
+            return str(ev["target_object"]).strip().lower()
+        lab = str(ev.get("entity_label") or "")
+        if " [" in lab:
+            return lab.split(" [", 1)[0].strip().lower()
+    return et
+
+
+def _legacy_kind(ev: Dict[str, Any], cls: str) -> str:
+    et = str(ev.get("entity_type") or "").strip().lower()
+    if et == "vehicle" or cls in VEHICLE_CLASSES:
+        return "vehicle"
+    if et == "object" or (et not in ("", "person") and cls != "person"):
+        return "object"
+    return "person"
+
+
 def spec_from_events(events: List[Dict[str, Any]], scene_type: str = "Room", quality: str = "standard",
-                     title: str = "") -> Dict[str, Any]:
+                     title: str = "", setting_override: Optional[Dict[str, Any]] = None,
+                     calibration: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Legacy Event3D list (narrative or hybrid events) -> spec.
 
     Movements between an event's start and destination come from a narrative or an
     earlier event list, not from tracked frames, so they keep the event's own category
-    (INFERRED/HYPOTHETICAL); OBSERVED events keep their positions but are still labelled
-    as event-list positions.
+    (INFERRED/HYPOTHETICAL); OBSERVED events keep their positions but are labelled ESTIMATED
+    event-list positions. Entity kind and the original object class are preserved (an object is
+    never drawn as a person), human avatars are budgeted over persons only, samples further apart
+    than GAP_S are not connected, elevated objects are not placed on the floor, and narrative
+    interactions (hit, attack ...) are timeline records that are never animated.
+
+    calibration: per-source calibration status recorded when the session's CCTV events were
+    extracted (cctv_spatial_extractor.extract_cctv_3d_events_calibrated). When given, each CCTV
+    entity states whether its positions came from a calibrated homography (metric estimate, still
+    ESTIMATED) or the schematic projection, and the spec records the status per source. When None
+    (sessions saved before calibration-aware extraction) the output is exactly as before.
+
+    A person named in a narrative only as the target of an interaction (for example "the victim")
+    is listed in spec["unplaced_entities"] as a HYPOTHETICAL person with no floor position: no
+    location was stated, so none is invented, and no contact is depicted. The key is present only
+    when such a person exists.
     """
+    from services.reconstruction.narrative_parser import INTERACTION_ACTIONS
+    from services.reconstruction.scene_builder import NO_LAYOUT, preset_setting
+    from services.reconstruction.spec_validation import NON_GROUND_CLASSES
+
     by: Dict[str, List[dict]] = defaultdict(list)
     for ev in events:
         by[str(ev.get("entity_id") or "ENT-1")].append(ev)
     entities = []
     props: List[Dict[str, Any]] = []
+    interactions: List[Dict[str, Any]] = []
+    not_drawn: List[Dict[str, Any]] = []
     n_rigged = QUALITY_RIGGED.get(quality, 6)
-    for i, (eid, evs) in enumerate(by.items()):
+    rank = 0
+    cal_by_cam: Dict[str, Dict[str, Any]] = {}
+    for st_ in (calibration or {}).values():
+        cam_ = str(st_.get("camera_id") or "")
+        if cam_ and (cam_ not in cal_by_cam or st_.get("status") == "calibrated"):
+            cal_by_cam[cam_] = {k: v for k, v in st_.items() if k != "H"}
+    for eid, evs in by.items():
         evs.sort(key=lambda e: float(e.get("timestamp_sec", 0)))
+        cls = legacy_object_class(evs[0])
+        kind = _legacy_kind(evs[0], cls)
+        srcs = sorted({str(e.get("source_type") or "HYBRID") for e in evs})
+        for ev in evs:
+            if str(ev.get("action") or "") in INTERACTION_ACTIONS:
+                interactions.append({
+                    "event_id": ev.get("event_id", ""), "t": float(ev.get("timestamp_sec", 0)),
+                    "actor_id": eid, "actor": ev.get("entity_label", ""), "actor_kind": kind,
+                    "verb": ev.get("action"), "target": ev.get("target_object", ""),
+                    "epistemic": legacy_event_epistemic(ev), "animated": False,
+                    "source_type": ev.get("source_type", ""), "source_ref": ev.get("source_ref", ""),
+                    "note": "Interaction stated in a narrative; not animated, no contact or collision is depicted."})
+        motion = [ev for ev in evs if str(ev.get("action") or "") not in INTERACTION_ACTIONS]
+        if not motion:
+            continue
+        if cls in NON_GROUND_CLASSES:
+            not_drawn.append({"entity_id": eid, "label": evs[0].get("entity_label") or eid, "object_class": cls,
+                              "reason": "elevated object: the bottom of its image box is not a floor contact point, "
+                                        "so it has no floor position (timeline only)"})
+            continue
         samples = []
         cats = set()
-        for ev_idx, ev in enumerate(evs):
+        for ev_idx, ev in enumerate(motion):
             t0 = float(ev.get("timestamp_sec", 0))
             t1 = max(t0 + 0.5, float(ev.get("end_sec") or t0 + 2.5))
-            raw_cat, _ = normalize_epistemic_class(ev.get("epistemic_status"), fallback=HYPOTHETICAL)
-            # Legacy Event3D lists are narrative/prior-event summaries without pixel observations;
-            # never allow caller-supplied OBSERVED to bypass pixel provenance.
-            cat = ESTIMATED if raw_cat == OBSERVED else raw_cat
+            cat = legacy_event_epistemic(ev)
             cats.add(cat)
             px = float(ev.get("pos_x", 0) or 0)
             pz = float(ev.get("pos_z", 0) or 0)
@@ -499,14 +609,15 @@ def spec_from_events(events: List[Dict[str, Any]], scene_type: str = "Room", qua
             dz = float(ev.get("dest_z", pz) if ev.get("dest_z") is not None else pz)
             act = str(ev.get("action") or "")
             # For stationary narrative entry ('enters' with pos==dest), step smoothly 0.85m into the room toward next stop.
-            if ev_idx == 0 and act == "enters" and np.hypot(dx - px, dz - pz) < 0.05 and len(evs) > 1:
-                nx = float(evs[1].get("dest_x") or px)
-                nz = float(evs[1].get("dest_z") or pz)
+            if ev_idx == 0 and act == "enters" and np.hypot(dx - px, dz - pz) < 0.05 and len(motion) > 1:
+                nx = float(motion[1].get("dest_x") or px)
+                nz = float(motion[1].get("dest_z") or pz)
                 dlen = float(np.hypot(nx - px, nz - pz))
                 if dlen > 0.5:
                     dx = px + (nx - px) / dlen * 0.85
                     dz = pz + (nz - pz) / dlen * 0.85
-            if ev.get("target_object") and cat in (HYPOTHETICAL, INFERRED):
+            if (ev.get("target_object") and cat in (HYPOTHETICAL, INFERRED) and act in ("picks_up", "drops")
+                    and str(ev.get("source_type") or "") != "CCTV"):
                 loc_low = str(ev.get("location") or "").lower()
                 is_table = "table" in loc_low or "desk" in loc_low
                 prop_x = 0.0 if is_table else dx
@@ -530,46 +641,128 @@ def spec_from_events(events: List[Dict[str, Any]], scene_type: str = "Room", qua
                                 "epistemic": cat, "phase": "start" if idx_pt == 0 else "end"})
         samples.sort(key=lambda p: p["t"])
         cat = HYPOTHETICAL if HYPOTHETICAL in cats else (INFERRED if INFERRED in cats else ESTIMATED)
-        kind = "vehicle" if evs[0].get("entity_type") == "vehicle" else "person"
-        has_action = any(p.get("action") in ("picks_up", "drops", "exits", "runs", "stops", "turns") for p in samples)
+        narrative = bool(set(srcs) & NARRATIVE_SOURCES)
+        clip_acts = sorted({p.get("action") for p in samples} & set(NARRATIVE_CLIP_ACTIONS)) if (
+            narrative and cat in (HYPOTHETICAL, INFERRED) and kind == "person") else []
+        if kind == "person" and rank < n_rigged:
+            render = "rigged"
+            rank += 1
+        else:
+            render = "proxy"
+        cctv = "CCTV" in srcs
+        cal_e = cal_by_cam.get(str(evs[0].get("camera_id") or "")) if (calibration is not None and cctv) else None
+        calibrated = bool(cal_e and cal_e.get("status") == "calibrated")
         entities.append({
-            "entity_id": eid, "label": evs[0].get("entity_label") or eid, "kind": kind, "object_class": kind,
+            "entity_id": eid, "label": evs[0].get("entity_label") or eid, "kind": kind, "object_class": cls,
             "camera_id": evs[0].get("camera_id", ""), "source_id": "", "track_id": "", "zone_id": "PRESET",
-            "samples": samples, "sample_dt": 0.0, "segments": _segments([p["t"] for p in samples], gap=1e9),
+            "source_type": "+".join(srcs),
+            "samples": samples, "sample_dt": 0.0, "segments": _segments([p["t"] for p in samples]),
             "duration_s": round(samples[-1]["t"] - samples[0]["t"], 2),
-            "presence": cat, "position": cat, "position_basis": "event list positions (narrative / prior event extraction)",
+            "presence": cat, "position": cat,
+            "position_basis": ("projected from image pixels onto an illustrative preset floor (schematic, not metric; "
+                               "no calibration)" if cctv else
+                               "narrative location anchors on an illustrative preset (HYPOTHETICAL, not measured)"),
+            "floor_position_valid": True,
+            # Projected CCTV positions on a preset are schematic (not metric): a full-size 4 m car prop would
+            # swamp neighbouring tracks, so vehicles there are drawn as reduced, labelled markers.
+            "render_scale": SCHEMATIC_VEHICLE_SCALE if (kind == "vehicle" and cctv) else 1.0,
+            "size_basis": ("schematic vehicle marker, NOT to scale (uncalibrated projected positions)"
+                           if (kind == "vehicle" and cctv) else "generic placeholder size (not measured)"),
             "sample_source": "Event3D list", "evidence_samples": 0, "mean_conf": 0.0,
-            "approved_samples": 0, "rejected_samples": 0, "render": "rigged" if kind == "person" and i < n_rigged else "proxy",
-            "appearance": "generic avatar: body shape, clothing and face are NOT the person's",
-            "actions": ("narrative-explicit hypothetical actions (walk/run/pickup/drop/open door)" if has_action
-                        else "stand / walk only; narrative actions are listed on the timeline, not animated"),
+            "approved_samples": 0, "rejected_samples": 0, "render": render,
+            "appearance": ("generic avatar: body shape, clothing and face are NOT the person's" if kind == "person"
+                           else f"generic {kind} placeholder ({cls}); size and appearance are not measured"),
+            "actions": (("narrative-explicit hypothetical actions shown with labelled clips: " + ", ".join(clip_acts))
+                        if clip_acts else
+                        ("stand / move only, from projected schematic positions (not metric); no other action is depicted"
+                         if cctv else "stand / walk only; narrative actions are listed on the timeline, not animated")),
         })
+        if calibration is not None and cctv:
+            ent = entities[-1]
+            ent["calibration"] = cal_e or {"status": "uncalibrated", "metric": False,
+                                           "reason": "no calibration status recorded for this camera"}
+            if calibrated:
+                ent["position_basis"] = (cal_e["position_basis"] + " (" + str(cal_e.get("frame_note") or "") +
+                                         "); any preset layout is illustrative and NOT registered to this frame")
+                if kind == "vehicle":
+                    ent["render_scale"] = 1.0
+                    ent["size_basis"] = "generic vehicle size (not measured) at calibrated, metric-estimate positions"
+                ent["actions"] = "stand / move only, from calibrated positions (metric estimate); no other action is depicted"
+    # Persons named only as the target of an interaction: HYPOTHETICAL, listed, never placed or animated.
+    placed_labels = {str(evs_[0].get("entity_label") or "") for evs_ in by.values()}
+    unplaced: List[Dict[str, Any]] = []
+    for it in interactions:
+        tgt = str(it.get("target") or "").strip()
+        if not tgt or tgt.lower() == "unidentified" or tgt.lower().startswith("vehicle") or tgt in placed_labels:
+            continue
+        uid = "NARR-TARGET:" + tgt
+        it["target_id"] = uid
+        if any(u["entity_id"] == uid for u in unplaced):
+            continue
+        unplaced.append({"entity_id": uid, "label": tgt, "kind": "person", "object_class": "person",
+                         "presence": HYPOTHETICAL, "position": "not placed", "epistemic": HYPOTHETICAL,
+                         "placement": "unplaced", "floor_position_valid": False, "samples": [],
+                         "named_in": sorted({str(i.get("source_type") or "") for i in interactions
+                                             if str(i.get("target") or "").strip() == tgt}),
+                         "interaction_event_ids": [i.get("event_id", "") for i in interactions
+                                                   if str(i.get("target") or "").strip() == tgt],
+                         "reason": "named in the narrative only as the target of an interaction; no location was "
+                                   "stated, so no floor position is drawn and no contact is depicted",
+                         "appearance": "not drawn"})
     events_out = []
     for ev in events:
-        ev_cat, _ = normalize_epistemic_class(ev.get("epistemic_status"), fallback=HYPOTHETICAL)
-        if ev_cat == OBSERVED:
-            ev_cat = ESTIMATED
+        ev_cat = legacy_event_epistemic(ev)
+        act = str(ev.get("action", ""))
+        is_int = act in INTERACTION_ACTIONS
+        label = f"{ev.get('entity_label', '')} {act} {ev.get('location', '')}".strip()
+        if is_int:
+            label = (f"[HYPOTHESIS] {ev.get('entity_label', '')} {act} {ev.get('target_object', '')} "
+                     "(stated in narrative; not animated)").strip()
         events_out.append({
-            "t": float(ev.get("timestamp_sec", 0)), "kind": str(ev.get("action", "")),
-            "entity_id": str(ev.get("entity_id") or "ENT-1"),
-            "label": f"{ev.get('entity_label', '')} {ev.get('action', '')} {ev.get('location', '')}".strip(),
-            "epistemic": ev_cat, "obs_id": "",
-            "camera_id": ev.get("camera_id", ""),
+            "t": float(ev.get("timestamp_sec", 0)), "kind": "interaction" if is_int else act,
+            "entity_id": str(ev.get("entity_id") or "ENT-1"), "event_id": ev.get("event_id", ""),
+            "label": label, "epistemic": ev_cat, "obs_id": "", "animated": not is_int,
+            "camera_id": ev.get("camera_id", ""), "source_type": ev.get("source_type", ""),
         })
     events_out.sort(key=lambda e: e["t"])
-    duration = max([p["t"] for e in entities for p in e["samples"]] + [4.0])
+    duration = max([p["t"] for e in entities for p in e["samples"]] + [e["t"] for e in events_out] + [4.0])
+    setting = preset_setting(scene_type)
+    if setting_override:
+        setting["override"] = dict(setting_override)
+    no_layout = scene_type == NO_LAYOUT
+    extent = None
+    if no_layout:
+        pts = [(p["x"], p["y"]) for e in entities for p in e["samples"]] or [(0.0, 0.0)]
+        extent = [round(min(x for x, _ in pts) - 1.5, 3), round(min(y for _, y in pts) - 1.5, 3),
+                  round(max(x for x, _ in pts) + 1.5, 3), round(max(y for _, y in pts) + 1.5, 3)]
+    environment = ({"mode": "none", "preset": NO_LAYOUT, "setting": setting["setting"],
+                    "note": "No environment layout: no walls, doors or furniture are drawn. Positions are on an "
+                            "unmeasured schematic floor (not metric)."} if no_layout else
+                   {"mode": "preset", "preset": scene_type, "setting": setting["setting"],
+                    "note": "Illustrative preset layout (HYPOTHETICAL): not recovered from evidence."})
     spec = {
         "spec_version": SPEC_VERSION, "title": title or f"{scene_type} reconstruction (event list)", "quality": quality,
         "fps": 24, "duration_s": round(duration + 1.0, 2), "time_basis": "event list times",
-        "zones": [{"zone_id": "PRESET", "label": f"{scene_type} preset (illustrative)", "calibrated": False,
-                   "origin": [0.0, 0.0], "extent": None, "epistemic": HYPOTHETICAL, "synchronised": False}],
+        "zones": [{"zone_id": "PRESET",
+                   "label": ("schematic floor (no layout; not metric)" if no_layout else f"{scene_type} preset (illustrative)"),
+                   "calibrated": False, "origin": [0.0, 0.0], "extent": extent, "epistemic": HYPOTHETICAL,
+                   "synchronised": False}],
         "cameras": [], "entities": entities, "scene_objects": [], "props": props, "links": [], "events": events_out,
-        "hypotheticals": [], "environment": {"mode": "preset", "preset": scene_type,
-                                              "note": "Illustrative preset layout (HYPOTHETICAL): not recovered from evidence."},
+        "interactions": interactions, "hypotheticals": [], "environment": environment, "scene_setting": setting,
         "provenance": {"generated_at": datetime.now().isoformat(timespec="seconds"), "sources": [],
-                       "calibrated_cameras": [], "entities_not_shown": 0, "gap_threshold_s": None,
-                       "legacy_event_count": len(events)},
+                       "calibrated_cameras": [], "entities_not_shown": 0, "gap_threshold_s": GAP_S,
+                       "legacy_event_count": len(events), "entities_not_drawn": not_drawn,
+                       "interactions_not_animated": len(interactions)},
     }
+    if unplaced:
+        spec["unplaced_entities"] = unplaced
+    if calibration is not None:
+        spec["provenance"]["calibration_by_source"] = {sid: {k: v for k, v in d.items() if k != "H"}
+                                                       for sid, d in calibration.items()}
+        spec["provenance"]["calibrated_cameras"] = sorted(c for c, d in cal_by_cam.items() if d.get("status") == "calibrated")
+        if spec["provenance"]["calibrated_cameras"] and not no_layout:
+            spec["environment"]["note"] += (" Calibrated CCTV positions are metric estimates in their calibration "
+                                            "frame; the preset is not registered to that frame.")
     spec["recon_id"] = "RECON3D-" + spec_hash(spec)[:12].upper()
     return spec
 

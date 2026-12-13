@@ -70,15 +70,27 @@ def assess(tests: List[TestResult]) -> Tuple[str, str]:
     findings = [f for t in tests for f in t.findings]
     strong = [f for f in findings if f.strength == STRONG]
     moderate = [f for f in findings if f.strength == MODERATE]
+    # Co-located T06 encoding regime shift within 4.0 s of an abrupt scene change reflects the
+    # scene cut's bitrate shift rather than independent corroborating manipulation evidence.
+    cut_times = [f.t_start for f in moderate if f.kind == "ABRUPT_SCENE_CHANGE" and f.t_start is not None]
+    eff_moderate = [
+        f for f in moderate
+        if not (
+            f.kind == "ENCODING_REGIME_CHANGE"
+            and f.t_start is not None
+            and any(abs(f.t_start - ct) <= 4.0 for ct in cut_times)
+        )
+    ]
     strong_tests = {f.test_key for f in strong}
-    kinds = sorted({f.kind for f in strong + moderate})
+    kinds = sorted({f.kind for f in strong + eff_moderate})
     if any(f.kind in ("SPLICE_INDICATOR", "CORROBORATED_INDICATORS", "INSERTED_SEGMENT") for f in strong) or len(strong_tests) >= 2:
         return HIGH_CONCERN, (f"{len(strong)} strong indicator(s) from {len(strong_tests)} independent test(s): "
                               f"{', '.join(kinds)}.")
-    if strong or len(moderate) >= 2:
-        return POTENTIAL_TAMPERING, f"{len(strong)} strong and {len(moderate)} moderate indicator(s): {', '.join(kinds)}."
-    if moderate:
-        return NO_ANOMALY, f"One isolated moderate observation ({moderate[0].kind}) below the reporting threshold."
+    if strong or len(eff_moderate) >= 2:
+        return POTENTIAL_TAMPERING, f"{len(strong)} strong and {len(eff_moderate)} moderate indicator(s): {', '.join(kinds)}."
+    if eff_moderate or moderate:
+        obs = eff_moderate[0] if eff_moderate else moderate[0]
+        return NO_ANOMALY, f"One isolated moderate observation ({obs.kind}) below the reporting threshold."
     return NO_ANOMALY, "No moderate or strong indicators in any test."
 
 

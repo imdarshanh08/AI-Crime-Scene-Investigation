@@ -29,7 +29,15 @@ archived_videos/
 *.avi
 *.mov
 *.mkv
+*.webm
+*.mpg
+*.mpeg
+*.wmv
+*.flv
+*.m4v
 *.wav
+*.blend
+*.blend1
 
 # Backups and duplicate projects
 app_backup*.py
@@ -40,9 +48,21 @@ evidence_graph_starter/
 *.exe
 *.msi
 
-# Secrets
+# Secrets & certificates
 .env
+.env.*
+!.env.example
 .streamlit/secrets.toml
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Extra model weights / checkpoints
+*.weights
+*.tflite
+*.ckpt
+*.h5
 # Benchmark datasets (downloaded; research licences, not redistributed)
 datasets/
 
@@ -63,3 +83,27 @@ models/
 ) {
 tests/audit_fixtures/
 tests/fixtures/legacy_live_snapshot/*.db
+
+# SQLite WAL/SHM sidecars recreated whenever a fixture or database is opened
+*.db-wal
+*.db-shm
+
+# Tutorial video production package (videos & recording workspace handled separately)
+Tutorial_Video_Updated/
+
+# Downloaded real-world investigation evidence media & dataset archives (preserve registries/manifests only)
+demo_evidence_library/**/original_videos/
+demo_evidence_library/**/audio/
+demo_evidence_library/**/photographs/
+demo_evidence_library/**/reference_images/
+demo_evidence_library/**/*.pdf
+demo_evidence_library/**/*.zip
+demo_evidence_library/**/*.mp3
+demo_evidence_library/**/*.png
+
+# Presentation intermediate/raw downloaded third-party media (keep docs, manifests, synthetic text/frames)
+demo_presentation/_sources/
+demo_presentation/_work/
+demo_presentation/**/01_CCTV/
+demo_presentation/**/02_ALTERED/
+demo_presentation/**/04_AUDIO/

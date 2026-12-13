@@ -20,6 +20,13 @@ from ui.state import (
 )
 
 
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
 def _render_jobs(case_id: str) -> None:
     """This case's background CCTV analysis jobs, with progress and cancel."""
     jobs = cctv_jobs.list_jobs(case_id)
@@ -51,7 +58,7 @@ def render():
     device_id, device_str = device_info()
     page_header(
         "CCTV analysis",
-        f"YOLOv8 Nano detection with ByteTrack tracking on {device_str}. Every frame is tracked; evidence keyframes "
+        f"{_detector_label()} detection with ByteTrack tracking on {device_str}. Every frame is tracked; evidence keyframes "
         "are sampled at the chosen interval. Track IDs are anonymous and never identify a person.",
         eyebrow="Analysis",
     )

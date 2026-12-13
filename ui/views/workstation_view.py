@@ -134,7 +134,12 @@ def render_trace_ai_workstation():
                                                           or d["type"] in (S.CAMERA, S.LOCATION))}
             graph_html = render_graph_html(eg, ws_nodes, height_px=400)
 
-        st.iframe("data:text/html;base64," + _b64.b64encode(graph_html.encode("utf-8")).decode("ascii"), height=420)
+        if hasattr(st, "iframe"):
+            st.iframe(graph_html, height=420)
+        else:
+            import streamlit.components.v1 as components
+
+            components.html(graph_html, height=420, scrolling=False)
 
         # 2. Chronological Incident Flow (Matching reference video list)
         st.markdown("**Earliest observations**")

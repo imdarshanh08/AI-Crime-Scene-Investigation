@@ -129,3 +129,20 @@ Not measured: physical RTSP cameras, network failures, runs longer than 10 minut
 Real footage (stored 5-minute 720p looped clip, query "person", every 5th frame, GPU): gating off 86.8 s, 1799 frames analysed, 666 sightings, first seen 2.17 s, last seen 299.97 s; gating on 34.1 s (2.5x faster), 738 analysed, 1061 unchanged frames skipped, 368 sightings, first seen 2.34 s, last seen 299.97 s. The clip's SHA-256 is unchanged; temporary databases were used.
 
 Not measured: accuracy against labelled footage; small, brief objects (the stated risk).
+
+---
+
+## 14. Post-Upgrade Real-World Benchmark & Supplementary T07 Update (2026-12-02 / 2026-12-03)
+
+Full protocol details and raw JSON outputs live in [TRACE_AI_REALWORLD_TEST_LEDGER.md](TRACE_AI_REALWORLD_TEST_LEDGER.md). Key post-`YOLO11s@1280` and post-`T07 Fix A+B` measurements (isolated DBs, RTX 3050 4 GB):
+
+- **Detection & Tracking (`RW-01`..`RW-05`, `RW-20`):**
+  - `VisDrone2019-DET-val` (`548` images): upgrading `YOLOv8n@640` → `YOLO11s@1280` raised overall `mAP50` `0.150 → 0.305` (`car` AP50 `0.373 → 0.626`, `person` AP50 `0.214 → 0.427`, `bus` `0.107 → 0.380`).
+  - `MOT16-13` (`car`): `step=5` (`150` sampled frames) achieved `P=0.8372, R=0.5261, F1=0.6462` (`16/21` GT tracks, small `0.3297`, `18.5s`, `165.7 MB` VRAM) vs `step=1` (`300` continuous frames) **`P=0.8840, R=0.6953, F1=0.7784`** (`9/9` tracks `100%`, small `0.6595`, `20.69s`, `232.1 MB`). Reference-crop HSV similarity separated `TRK-9` (`0.6240`, `n=24`) from other cars (`0.2637`, `n=167`).
+  - `MOT16-09` (`person`, `step=5`): `P=0.7229, R=0.6870, F1=0.7045` (`22/25` tracks). Distant elevated `MOT16-04` (`step=5`): `P=0.9111, R=0.6179, F1=0.7364`. Nighttime moving `MOT16-10` (`step=5`): raw `P=0.9154, R=0.4175, F1=0.5735` vs CLAHE `P=0.8974, R=0.4100, F1=0.5628` (raw retained).
+- **Digital Forensics `T07` Continuity & `Fix A+B` Validation (`RW-10`, `RW-18`, `RW-19`):**
+  - `tamper_lab` on `MOT16-02/05/09/13` (`28` clips): both v1 (`outputs/evaluation/forensics/20261203_165010.json`) and deployed `Fix A+B` (`outputs/evaluation/forensics/20261203_231531.json`) scored **`FPR=0.0` (`0/8`), `Detection=1.0` (`20/20`), `Localisation=1.0` (`20/20`)**, recovering `delete_reencoded` (`4/4` vs baseline `0/5`).
+  - Independent `MOT16-04/10/11` v1 benchmark (`outputs/evaluation/forensics/t07_independent_20261203_215541.json`, `48` clips): Original T07 `FPR=0.0, Recall=0.3333 (6/18), F1=0.5000` vs T07-v1 **`0/27` (`0%`) single-camera FPs**, `2/3` hard-scene-cut FPs (`FPR=0.0667` incl. cuts), `Recall=0.8333 (15/18), Precision=0.8824, F1=0.8571`.
+  - Supplementary 45-clip `Fix A+B` ablation (`outputs/evaluation/forensics/t07_supplementary_ablation_20261203_222529.json`): `FPR=0.0741 → 0.0370` (`0/24` single-cam & natural transitions; fixed `MOT16-10->11` cut FP), `Precision=0.8571 → 0.9286`, `Recall=0.6667 → 0.7222`, `F1=0.7500 → 0.8125`, `Localisation=0.6111 → 0.7222` (recovered both wide-shot `MOT16-04` `1.0s` & `0.5s` continuous deletions). Remaining boundaries: `MOT16-04->10` bitrate regime change (`T06`), `delete_around_scene_cut` (`1/3`), `MOT16-04` `freeze_1.5s`, and `0.5s` `MOT16-10/11` deletions.
+- **Audio & Acoustic Real-World (`RW-02`, `RW-06`, `RW-12` — Model + Forensic Core):** Clean `LibriSpeech` WER `8.25%` (`base`) / `6.19%` (`small`), noisy `5 dB` `ESC-50` WER `5.15%` (`small`); `ESC-50` (`2,000` clips) `glass_breaking` AP `0.929`, `alarm` AP `0.975`; Audio UI Priority 6 remains to be interactively audited.
+- **PROTECT (`RW-09`, `RW-21` — Simulation & Health Only):** `MOT16-09` `ZONE_INTRUSION` (`3` alerts, `10` suppressed, `0` empty-zone FP, `17.85s`) and `CROWD_SURGE` (`threshold=4` triggered on `9` people, `threshold=30` `0` FP); `CONFRONTATION` `0` FP on `80` crowded `MOT16-09` frames (real altercation unverified); `ABANDONED_OBJECT` unit-verified only; `blackout` (`TAMPER_SUSPECTED`), `freeze` (`DEGRADED`), queue drops (`2`), segment SHA-256 (`64` hex), peak VRAM `260.3 MB`, and `0` external deliveries (`SIMULATED` / `SIMULATION_SANDBOX`); physical RTSP **NOT EXECUTED**.

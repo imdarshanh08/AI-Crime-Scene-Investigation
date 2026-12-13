@@ -1,0 +1,124 @@
+{
+  "case_id": "HOME_CASE_002",
+  "domain": "FIND",
+  "generated_utc": "2026-12-06T16:56:23.980785+00:00",
+  "total_bytes": 161787387,
+  "files": [
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_002",
+      "rel_path": "FIND/HOME_CASE_002/metadata/technicalReport.pdf",
+      "filename": "technicalReport.pdf",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 3614722,
+      "sha256": "9b1c06951baba1045a7126d42d6a472a1ac318c62c4efd6e42730f46376771aa",
+      "source_org": "Universite de Montreal DIRO",
+      "licence": "Academic / Research Use (citation required)",
+      "source_url": "https://www.iro.umontreal.ca/~labimage/Dataset/technicalReport.pdf"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_002",
+      "rel_path": "FIND/HOME_CASE_002/original_videos/UMontreal_chute23_cam1.avi",
+      "filename": "UMontreal_chute23_cam1.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 95766862,
+      "sha256": "6e281375eebfdd35052883a1d69f401ecd879141f049fdd6c84a50cf6e69c6ed",
+      "source_org": "Universite de Montreal DIRO",
+      "licence": "Academic / Research Use (citation required)",
+      "source_url": "https://www.iro.umontreal.ca/~labimage/Dataset/chute-zip/chute23.zip#chute23/cam1.avi"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_002",
+      "rel_path": "FIND/HOME_CASE_002/original_videos/UMontreal_chute23_cam2.avi",
+      "filename": "UMontreal_chute23_cam2.avi",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "RESEARCH DATASET RECORDING",
+      "size_bytes": 62389094,
+      "sha256": "d43588d69fe96ea35aef8b45771ed3ce498b958f4fc3956903bee3d25a8225fa",
+      "source_org": "Universite de Montreal DIRO",
+      "licence": "Academic / Research Use (citation required)",
+      "source_url": "https://www.iro.umontreal.ca/~labimage/Dataset/chute-zip/chute23.zip#chute23/cam2.avi"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_002",
+      "rel_path": "FIND/HOME_CASE_002/reference_images/HOME_CASE_002_DERIVED_REF_chair.jpg",
+      "filename": "HOME_CASE_002_DERIVED_REF_chair.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 7571,
+      "sha256": "e2fab99267a7a2785da0e3c0b030981e136e13d730e32a539f76f879281c8e53",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_002",
+      "rel_path": "FIND/HOME_CASE_002/reference_images/HOME_CASE_002_DERIVED_REF_handbag.jpg",
+      "filename": "HOME_CASE_002_DERIVED_REF_handbag.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 2457,
+      "sha256": "4a1758ea30f17e41f6fdfe8483888762e34c598e30ff328dc72550d5bdd7bfe8",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "FIND",
+      "case_id": "HOME_CASE_002",
+      "rel_path": "FIND/HOME_CASE_002/reference_images/HOME_CASE_002_DERIVED_REF_suitcase.jpg",
+      "filename": "HOME_CASE_002_DERIVED_REF_suitcase.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 6681,
+      "sha256": "78cc50e33e0125ad68778a90370d88e55b7ab6b43bd8b8fa69044d17ff06951f",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [],
+    "HOME_CASE_002_crops": [
+      {
+        "frame": 1350,
+        "t_sec": 11.25,
+        "bbox": [
+          214,
+          181,
+          344,
+          304
+        ]
+      },
+      {
+        "frame": 540,
+        "t_sec": 4.5,
+        "bbox": [
+          236,
+          173,
+          319,
+          233
+        ]
+      },
+      {
+        "frame": 2160,
+        "t_sec": 18.0,
+        "bbox": [
+          104,
+          307,
+          244,
+          424
+        ]
+      }
+    ],
+    "CRIME_CASE_001_cut": null,
+    "CRIME_CASE_002_cut": null,
+    "PROTECT_CASE_002_blackout": null
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "case_id": "CRIME_CASE_001",
+  "domain": "INVESTIGATE",
+  "generated_utc": "2026-12-06T16:56:23.983067+00:00",
+  "total_bytes": 199988580,
+  "files": [
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/audio/CRIME_CASE_001_DERIVATIVE_911_call_0m00s_1m28s.wav",
+      "filename": "CRIME_CASE_001_DERIVATIVE_911_call_0m00s_1m28s.wav",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 2816478,
+      "sha256": "db0b6a5197a8b2c8e181b998512c11b3747f150f9fd6283ea7a74d11946edc1b",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/case_context/INCIDENT_SUMMARY.md",
+      "filename": "INCIDENT_SUMMARY.md",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1966,
+      "sha256": "e789d852a9966ef3050905bc0fc6e7387343b509f93301a775e3d104b3b167de",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/derivatives/CRIME_CASE_001_DERIVATIVE_bodycam1_3m18s_4m44s.mp4",
+      "filename": "CRIME_CASE_001_DERIVATIVE_bodycam1_3m18s_4m44s.mp4",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 85645936,
+      "sha256": "84a9c5708b591b8f72882febe6dc6adda234199ce54ea84bb20725aa7deaf896",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/derivatives/CRIME_CASE_001_DERIVATIVE_surveillance_1m28s_3m18s.mp4",
+      "filename": "CRIME_CASE_001_DERIVATIVE_surveillance_1m28s_3m18s.mp4",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 14910519,
+      "sha256": "78e1f4ec9d900a8ae7dee634084fe019a7e8dd69c5c5c9f62057df52898425ac",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/derivatives/CRIME_CASE_001_DERIVATIVE_surveillance_TAMPER_cut_demo.mp4",
+      "filename": "CRIME_CASE_001_DERIVATIVE_surveillance_TAMPER_cut_demo.mp4",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 18797812,
+      "sha256": "0f5eacd12f437c5fc520d29c193c7fe27f14b68e9843b93ad2334f9ccdb5b39a",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/documents/LAPD_NRF022_22bb_Public_Record_Summary.txt",
+      "filename": "LAPD_NRF022_22bb_Public_Record_Summary.txt",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 642,
+      "sha256": "b6e2261eb71b066fb56cb71ae6409ed745bfa2bf1d13f66a9930516de78d8a0f",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/original_videos/Armed_burglar_shot_being_chased_by_LAPD_in_Hollywood_streets_(8_June_2022).webm",
+      "filename": "Armed_burglar_shot_being_chased_by_LAPD_in_Hollywood_streets_(8_June_2022).webm",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 77189971,
+      "sha256": "59bc410a4fab4e45305eee71b8802652ab21890161416504527f38cb6d9fa599",
+      "source_org": "Los Angeles Police Department (Wikimedia Commons)",
+      "licence": "Public Domain (PD LAPD)",
+      "source_url": "https://upload.wikimedia.org/wikipedia/commons/7/7f/Armed_burglar_shot_being_chased_by_LAPD_in_Hollywood_streets_%288_June_2022%29.webm"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/photographs/CRIME_CASE_001_DERIVED_STILL_bodycam1_t10s.jpg",
+      "filename": "CRIME_CASE_001_DERIVED_STILL_bodycam1_t10s.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 387371,
+      "sha256": "5f7e855036977fde69c0cb5a4c4c197525a2ae85102e2d71aa3519c31138ee87",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_001",
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/photographs/CRIME_CASE_001_DERIVED_STILL_surveillance_t15s.jpg",
+      "filename": "CRIME_CASE_001_DERIVED_STILL_surveillance_t15s.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 237885,
+      "sha256": "918a311f6f636e9cef3eaae758582f42137506c330c3ca2e0b5f6e42bee49e6c",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [],
+    "HOME_CASE_002_crops": [],
+    "CRIME_CASE_001_cut": {
+      "cut_start_s": 25.0,
+      "cut_end_s": 29.0,
+      "kept_frames": 3176,
+      "removed_frames": 121
+    },
+    "CRIME_CASE_002_cut": null,
+    "PROTECT_CASE_002_blackout": null
+  }
+}

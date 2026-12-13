@@ -1,0 +1,9 @@
+INCIDENT NARRATIVE - Jewellery Shop Theft
+
+Fictional demonstration case. Prepared for a TRACE-AI college demonstration.
+
+On Saturday 5 December 2026 at about 16:10 a courier delivering a consignment of twelve silver necklaces to Meera Silver Works (a fictional jewellery shop on the ground floor of the Lake View office building) set a black bag down beside the leaflet counter in the building's entrance lobby while asking for directions.
+About twenty seconds later a person walked to the counter, picked up the bag and walked out of the camera's view towards the lobby exit. The courier reported the bag missing at about 16:25.
+The lobby is covered by one ceiling-mounted wide-angle camera (CAM-01). The building manager supplied the original recording. A second copy of the same recording, later received on a USB drive from a facility contractor, is shorter than the original and is to be examined for alteration.
+Whether the person who picked up the bag is the same person who set it down cannot be determined from the footage. No person has been identified.
+Items reported missing: one black bag containing twelve silver necklaces (see catalogue photograph).

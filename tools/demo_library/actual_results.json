@@ -1,0 +1,235 @@
+{
+ "FIND-TC01": {
+  "status": "PASS",
+  "observed": "Prior live Chrome run (2026-12-03): 'car' on MOT16-13 → 565 sightings in ~30 s, keyframes, Module 6 graph 567 nodes, import to case; GT audit F1 0.6462 at step 5 vs 0.7784 at step 1.",
+  "evidence": "p5_find_ui_results.json, p5_find_acceptance_audit.json (2026-12-03)",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/realworld/p5_find_ui_results.json",
+   "{REPO}/outputs/benchmarks/realworld/p5_find_acceptance_audit.json",
+   "{REPO}/outputs/qa_screenshots/realworld/p5_find_ui/01_find_car_mot13_results.png",
+   "{REPO}/outputs/qa_screenshots/realworld/p5_find_ui/02_find_car_mot13_graph.png",
+   "{REPO}/outputs/qa_screenshots/realworld/p5_find_ui/03_find_imported_to_case.png"
+  ]
+ },
+ "FIND-TC02": {
+  "status": "PASS",
+  "observed": "Prior live Chrome run (2026-12-03): query 'sedan' refused as UNSUPPORTED_CLASS; no substitute results.",
+  "evidence": "p5_find_ui_results.json",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/realworld/p5_find_ui_results.json"
+  ]
+ },
+ "FIND-TC03": {
+  "status": "PASS",
+  "observed": "Prior live Chrome run (2026-12-03): shop_disabled=true.",
+  "evidence": "p5_find_ui_results.json",
+  "artifacts": []
+ },
+ "INV-TC01": {
+  "status": "PASS",
+  "observed": "Prior run (RW-03/RW-05): MOT16-09 → 148 observations, annotated MP4, keyframes; SHA-256 byte-identical, custody REGISTERED.",
+  "evidence": "rw13_investigate_complete.json, e2e1 screenshots",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/realworld/rw13_investigate_complete.json",
+   "{REPO}/outputs/qa_screenshots/realworld/e2e1/03_cctv_done.png",
+   "{REPO}/outputs/qa_screenshots/realworld/e2e1/04_forensics.png"
+  ]
+ },
+ "PRO-TC01": {
+  "status": "PARTIAL",
+  "observed": "Prior run (2026-12-03): ZONE_INTRUSION 3 alerts / 0 empty-zone FP on MOT16-09 simulation; 5 SIMULATED local notifications, 0 external; physical RTSP not tested.",
+  "evidence": "p5_protect_acceptance_audit.json, rw09 screenshots",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/realworld/p5_protect_acceptance_audit.json",
+   "{REPO}/outputs/qa_screenshots/realworld/rw09_protect/04_alerts_response.png",
+   "{REPO}/outputs/qa_screenshots/realworld/rw09_protect/05_local_notifications.png"
+  ]
+ },
+ "GRF-TC01": {
+  "status": "PASS",
+  "observed": "Prior Chrome run (2026-12-03): 17/123/396-node graphs render via srcdoc (blank-iframe bug fixed); inspector opens records.",
+  "evidence": "p1_graph_fix_results.json",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/realworld/p1_graph_fix_results.json",
+   "{REPO}/outputs/qa_screenshots/realworld/p1_graph_fix/01_large_400nodes_cy.png",
+   "{REPO}/outputs/qa_screenshots/realworld/p1_graph_fix/02_node_inspector_and_grid_layout.png"
+  ]
+ },
+ "AUD-TC01": {
+  "status": "PASS",
+  "observed": "Prior run (RW-02/RW-12): LibriSpeech clean WER 8.25% (base) / 6.19% (small).",
+  "evidence": "rw12_audio_complete.json",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/realworld/rw12_audio_complete.json"
+  ]
+ },
+ "DF-TC01": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: POTENTIAL_TAMPERING (1 findings). Expected indicators found: ['T05_timestamps:PRESENTATION_GAP', 'T07_tampering']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-05T16:05:29+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_01_SEGMENT_REMOVAL\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_01_SEGMENT_REMOVAL\\Results\\Comparison_Report_DEMO-DF-CASE01.pdf"
+  ]
+ },
+ "DF-TC02": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: HIGH_CONCERN (3 findings). Expected indicators found: ['T04_duplicates:REPEATED_SEQUENCE']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T22:53:33+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_02_FRAME_DUPLICATION\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_02_FRAME_DUPLICATION\\Results\\Comparison_Report_DEMO-DF-CASE02.pdf"
+  ]
+ },
+ "DF-TC03": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: NO_ANOMALY (0 findings). Expected indicators found: ['NO_ANOMALY']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T22:53:34+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_03_REENCODING\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_03_REENCODING\\Results\\Comparison_Report_DEMO-DF-CASE03.pdf"
+  ]
+ },
+ "DF-TC04": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: POTENTIAL_TAMPERING (1 findings). Expected indicators found: ['T05_timestamps:PRESENTATION_GAP', 'T11_coverage']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T22:53:35+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_04_TIMESTAMP_MANIPULATION\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\01_VIDEO_FORENSICS\\CASE_04_TIMESTAMP_MANIPULATION\\Results\\Comparison_Report_DEMO-DF-CASE04.pdf"
+  ]
+ },
+ "DF-TC05": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: HIGH_CONCERN (1 findings). Expected indicators found: ['digital_silence:DIGITAL_SILENCE_RUN']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T23:16:15+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\02_AUDIO_FORENSICS\\CASE_05_AUDIO_REMOVAL\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\02_AUDIO_FORENSICS\\CASE_05_AUDIO_REMOVAL\\Results\\Comparison_Report_DEMO-DF-CASE05.pdf"
+  ]
+ },
+ "DF-TC06": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: POTENTIAL_TAMPERING (1 findings). Expected indicators found: ['noise_floor:NOISE_FLOOR_STEP', 'spectral:SPECTRAL_SHAPE_CHANGE', 'duplicate:DUPLICATED_SEGMENT']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T23:16:18+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\02_AUDIO_FORENSICS\\CASE_06_AUDIO_SPLICE\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\02_AUDIO_FORENSICS\\CASE_06_AUDIO_SPLICE\\Results\\Comparison_Report_DEMO-DF-CASE06.pdf"
+  ]
+ },
+ "DF-TC07": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: POTENTIAL_TAMPERING (2 findings). Expected indicators found: ['noise_floor:NOISE_FLOOR_STEP']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T23:16:21+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\02_AUDIO_FORENSICS\\CASE_07_NOISE_MANIPULATION\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\02_AUDIO_FORENSICS\\CASE_07_NOISE_MANIPULATION\\Results\\Comparison_Report_DEMO-DF-CASE07.pdf"
+  ]
+ },
+ "DF-TC08": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: POTENTIAL_TAMPERING (1 findings). Expected indicators found: ['SOFTWARE_TAG_PRESENT', 'ELA_HEATMAP_DELTA']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T22:53:39+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\03_IMAGE_FORENSICS\\CASE_08_IMAGE_EDITING\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\03_IMAGE_FORENSICS\\CASE_08_IMAGE_EDITING\\Results\\Comparison_Report_DEMO-DF-CASE08.pdf"
+  ]
+ },
+ "DF-TC09": {
+  "status": "PASS",
+  "observed": "2026-12-06 audit re-run on scratch copies after the Software-tag classification fix. Original (Nikon D3100, Software 'Ver.1.01 '): SOFTWARE_TAG_PRESENT severity INFO (category ACQUISITION_FIRMWARE) -> no MODERATE/HIGH indicator -> NO_ANOMALY. Derivative (Software 'ExifTool Spoof Demo 1.0', Make/Model changed to Sony DSC-RX100M7, DateTime 2018): SOFTWARE_TAG_PRESENT MODERATE (EDITING_APPLICATION) -> POTENTIAL_TAMPERING. Before the fix the original was also flagged POTENTIAL_TAMPERING (1 finding). EXIF_FIELD_DIFF is produced by the Demo Lab comparison and was observed in the 2026-12-04 run; the comparison was not re-run in the UI. Note: a firmware-like tag is self-reported and does not prove the file is camera-original.",
+  "evidence": "outputs/benchmarks/mission_20261205/df_tc09/after_fix.json; tests.test_image_software_tag_20261205 (7 tests)",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/df_tc09/after_fix.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\03_IMAGE_FORENSICS\\CASE_09_METADATA_MANIPULATION\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\03_IMAGE_FORENSICS\\CASE_09_METADATA_MANIPULATION\\Results\\Comparison_Report_DEMO-DF-CASE09.pdf"
+  ]
+ },
+ "DF-TC10": {
+  "status": "PASS",
+  "observed": "Original: NO_ANOMALY (0 findings). Derivative: HIGH_CONCERN (3 findings). Expected indicators found: ['T03_continuity:CONTINUITY_DISCONTINUITY', 'T09_av_sync:AV_START_OFFSET', 'T08_audio']; not found: none.",
+  "evidence": "Demo Lab comparison run 2026-12-04T23:16:38+05:30 (jury folder Results/, copied here)",
+  "artifacts": [
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\04_MULTIMODAL_FORENSICS\\CASE_10_VIDEO_AUDIO_COMBINED\\Results\\comparison_result.json",
+   "C:\\Users\\Misthi\\Desktop\\TRACE_AI_FORENSICS_JURY_DEMO\\04_MULTIMODAL_FORENSICS\\CASE_10_VIDEO_AUDIO_COMBINED\\Results\\Comparison_Report_DEMO-DF-CASE10.pdf"
+  ]
+ },
+ "INV-TC02": {
+  "status": "PASS",
+  "observed": "2026-12-05 backend run on a scratch copy of the case DB. Mode 3 (altered vs registered VIRAT original): HIGH FORENSIC CONCERN — 167 original frames unmatched in 1 segment from original frame 373 (12.43 s–18.0 s; ground truth 180 frames 12–18 s), export window 0–29.9 s reported as coverage (info), codec change low severity; wording 'indicator, not proof'. Mode 1 on the altered file: 6.033 s timestamp jump at 11.97–18.0 s. 2026-12-06: Mode 3 altered VIRAT clip vs UNRELATED real recording MOT16-09 (scratch DB copy): INCONCLUSIVE, NOT_SAME_FOOTAGE, 0 of 780 submitted frames matched (0% overlap), 17.1 s.",
+  "evidence": "mode3_results.json; tests.test_evidence_check_fixes_20261205",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/evidence_check/mode3_results.json",
+   "{REPO}/outputs/benchmarks/mission_20261205/browser/evidence_1280_tab2.png",
+   "{REPO}/outputs/benchmarks/mission_20261205/evidence_check/mode3_unrelated_real.json"
+  ]
+ },
+ "INV-TC03": {
+  "status": "PASS",
+  "observed": "2026-12-06 measured (MOT16-05 vs CRF-23 re-encode): bitrate 1761.0 vs 1049.5 kbps (1.68x, within 2x; file-size cross-check 1760/1050), GOP 228-250 identical, fps 14.0 vs 13.999, codec/resolution/pixfmt/encoder tag identical -> NO SIGNIFICANT ANOMALY. Behaviour judged correct (Option B compares export characteristics, not content); the original expectation was wrong and was corrected. Malformed profile refused with a validation error. Earlier artifact 'matched: 0' was a probe-script key error.",
+  "evidence": "mode3_results.json (B_*)",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/evidence_check/optionB_crf23_diagnosis.json",
+   "{REPO}/outputs/benchmarks/mission_20261205/evidence_check/mode3_results.json"
+  ]
+ },
+ "AUD-TC02": {
+  "status": "PASS",
+  "observed": "Browser (isolated clone): 8 flagged segments listed for the spliced file; waveform of the 6.0 s flagged span drawn from real 16 kHz samples (quiet room audio, then spliced speech from 6.0 s), flagged span shaded, boundary lines, clipping guides; measurements on raw samples (flagged span peak -9.67 dBFS, RMS -24.5 dBFS). Unit tests assert the duplicate pair [1.5–3.2]/[15.5–17.2] is sample-identical (27,200 samples).",
+  "evidence": "tests.test_audio_segment_comparison (16 OK); browser audio_report.json",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/browser/audio_cmp_el0.png",
+   "{REPO}/outputs/benchmarks/mission_20261205/browser/audio_cmp_chart0.png",
+   "{REPO}/outputs/benchmarks/mission_20261205/browser/audio_report.json"
+  ]
+ },
+ "AUD-TC03": {
+  "status": "PASS",
+  "observed": "Unit test on the real CASE05 files: digital-zero share ≈1.0 in the muted [8.0–9.2 s] window vs ≈0 in the original; both 16 kHz mono; original SHA-256 unchanged.",
+  "evidence": "tests.test_audio_segment_comparison",
+  "artifacts": []
+ },
+ "AUD-TC04": {
+  "status": "PASS",
+  "observed": "Unit test on the real CASE07 files (44.1 kHz): higher RMS on [1.6–3.4 s]; sample-wise difference with a 16 kHz file refused unless explicit resampling, which is recorded.",
+  "evidence": "tests.test_audio_segment_comparison",
+  "artifacts": []
+ },
+ "R3D-TC01": {
+  "status": "PASS",
+  "observed": "Before: Room preset compiled; all 19 vehicle tracks drove one car mesh; traffic light rendered as the only human avatar (BEFORE_room_still). After: Room preset refused before Blender; Outdoor compiles in 19.7 s (1.32 MB GLB); 18/18 vehicles have their own meshes, 11 animated with distinct actions; the real person is the only avatar; traffic light not drawn (elevated class listed); viewer HUD ESTIMATED = GLB extras; grid labelled schematic. Limitation: uncalibrated projection, vehicles overlap.",
+  "evidence": "tests.test_r3d_semantic_scene (20 OK); compile_results.json; lead visual check of renders",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/BEFORE_room_still_t1.2.png",
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/outdoor_t1.2.png",
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/browser_outdoor.png",
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/compile_results.json",
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/spec_cctv_outdoor.json"
+  ]
+ },
+ "R3D-TC02": {
+  "status": "PASS",
+  "observed": "2026-12-06: N1 yields 1 drawn person plus spec['unplaced_entities'] 'Victim' (HYPOTHETICAL person, placement 'unplaced', no samples, floor_position_valid False); 'argues_with'/'hits' interactions target it, HYPOTHETICAL, animated=false; no vehicle placed. Victim is listed, not drawn, because the narrative gives no location (no invented coordinates). The 3D viewer HUD does not yet list unplaced persons (Streamlit caption only).",
+  "evidence": "spec_N1.json",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d_calibration/spec_N1_after.json"
+  ]
+ },
+ "R3D-TC03": {
+  "status": "PASS",
+  "observed": "'There was no car…': 0 vehicle entities. 'The suspect carried the bag…': suspect is a person, 0 vehicles.",
+  "evidence": "spec_N3.json, spec_N4.json; tests",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/spec_N3.json",
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d/spec_N4.json"
+  ]
+ },
+ "R3D-TC04": {
+  "status": "PASS",
+  "observed": "2026-12-06 real CASE10 CCTV events + N1: SCENE_SETTING (basis narrative_vs_cctv) + TIME_BASIS_UNSYNCHRONISED raised with Outdoor preset and with No layout; Room preset also raises the preset-based SCENE_SETTING. Not raised for an outdoor narrative or without CCTV. Narrative stays HYPOTHETICAL; no collision event.",
+  "evidence": "hybrid_conflicts_*.json",
+  "artifacts": [
+   "{REPO}/outputs/benchmarks/mission_20261205/r3d_calibration/hybrid_conflicts_after.json"
+  ]
+ }
+}

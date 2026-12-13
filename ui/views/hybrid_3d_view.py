@@ -18,14 +18,18 @@ from services.reconstruction.blender_scene_compiler import (
     compile_reconstruction_to_glb,
     get_compiled_scene_path,
 )
-from services.reconstruction.cctv_spatial_extractor import extract_cctv_3d_events
+from services.reconstruction.cctv_spatial_extractor import extract_cctv_3d_events, extract_cctv_3d_events_calibrated
 from services.reconstruction.event_schema import EPISTEMIC_HYPOTHETICAL, SOURCE_TEXT, SOURCE_VOICE
 from services.reconstruction.hybrid_correlator import (
     merge_and_detect_conflicts,
+    recalibrated_session,
     save_reconstruction_session,
+    session_cctv_source_ids,
 )
-from services.reconstruction.narrative_parser import parse_narrative_to_events
-from services.reconstruction.scene_builder import SCENE_TYPES, build_scene_config, resolve_location_coords
+from services.reconstruction.narrative_parser import parse_narrative_to_events, reresolve_edited_events
+from services.reconstruction.scene_builder import NO_LAYOUT, SCENE_TYPES, build_scene_config, suggest_setting
+from services.reconstruction.scene_spec import legacy_event_epistemic, legacy_object_class, spec_from_events
+from services.reconstruction.spec_validation import SpecValidationError, valid_override, validate_spec
 from services.reconstruction.voice_input import save_and_transcribe_voice_narrative
 from storage import db_manager
 from ui import case_scope
@@ -35,6 +39,82 @@ from ui.state import active_investigation_id
 # Shown as grey placeholder text only; it is never stored or used as input.
 EXAMPLE_NARRATIVE = ("At approximately 10:30 PM, a person entered the room through the rear entrance. "
                      "They approached the table, picked up a red backpack and left through the main door.")
+
+
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
+def _suggested_setting(cctv_events: List[Dict[str, Any]]) -> Dict[str, Any] | None:
+    """SUGGESTED setting (INFERRED) from the classes detected in the extracted CCTV events; None without CCTV."""
+    if not cctv_events:
+        return None
+    seen: Dict[str, str] = {}
+    for ev in cctv_events:
+        seen[str(ev.get("entity_id"))] = legacy_object_class(ev)
+    counts: Dict[str, int] = {}
+    for cls in seen.values():
+        counts[cls] = counts.get(cls, 0) + 1
+    return suggest_setting(counts)
+
+
+def _parse_meta_panel(meta: Dict[str, Any]) -> None:
+    """What the parser did NOT turn into scene content, shown so nothing is dropped silently."""
+    if not meta:
+        return
+    inter, vm, neg = meta.get("interactions") or [], meta.get("vehicle_mentions") or [], meta.get("negated_mentions") or []
+    outd = meta.get("outdoor_locations") or []
+    st.caption(f"Interactions (HYPOTHETICAL, not animated): **{len(inter)}** · vehicle mentions listed only: "
+               f"**{len(vm)}** · negated mentions ignored: **{len(neg)}** · outdoor locations flagged: **{len(outd)}**")
+    if inter:
+        st.dataframe(pd.DataFrame([{"Actor": i["actor"], "Verb": i["verb"], "Target": i["target"],
+                                    "Instrument": i.get("instrument", ""), "Animated": i["animated"],
+                                    "Class": i["epistemic"], "Clause": i["clause"]} for i in inter]),
+                     hide_index=True, width="stretch")
+    for v in vm:
+        st.caption(f"🚗 Vehicle mention ({v['role']}), not placed or animated: “{v['clause']}”")
+
+
+def _calibration_rows(cal: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [{"Source": sid, "Camera": d.get("camera_id"), "Calibration": d.get("status"),
+             "Method": d.get("method") or "", "RMS (m)": d.get("reprojection_rms_m"),
+             "Positions": ("metric estimate (ESTIMATED)" if d.get("status") == "calibrated"
+                           else "schematic, not metric (ESTIMATED)"),
+             "Note": d.get("frame_note") or d.get("reason") or ""} for sid, d in (cal or {}).items()]
+
+
+def _events_editor(rows: List[Dict[str, Any]], key: str) -> pd.DataFrame:
+    df = pd.DataFrame(rows)
+    if "entity_type" not in df.columns:
+        df["entity_type"] = "person"
+    return st.data_editor(
+        df[["event_id", "timestamp_sec", "time_label", "entity_label", "entity_type", "action", "location", "target_object"]],
+        num_rows="dynamic", hide_index=True, width="stretch", key=key,
+        column_config={"entity_type": st.column_config.SelectboxColumn(
+            "entity_type", options=["person", "vehicle", "object"],
+            help="Correct the entity class if the parser got it wrong (for example a 'vehicle' that is a person).")},
+    )
+
+
+def _sync_edits(edited: pd.DataFrame, originals: List[Dict[str, Any]], scene_config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    orig_map = {r["event_id"]: r for r in originals}
+    rows = []
+    for _, er in edited.iterrows():
+        base = dict(orig_map.get(er["event_id"], originals[0]))
+        dur = float(base.get("end_sec", 0.0) or 0.0) - float(base.get("timestamp_sec", 0.0) or 0.0)
+        base["timestamp_sec"] = float(er.get("timestamp_sec", 0.0) or 0.0)
+        base["end_sec"] = base["timestamp_sec"] + (dur if dur > 0 else 3.5)
+        base["time_label"] = str(er.get("time_label", ""))
+        base["entity_label"] = str(er.get("entity_label", "Person 1"))
+        base["entity_type"] = str(er.get("entity_type") or "person")
+        base["action"] = str(er.get("action", "unspecified"))
+        base["location"] = str(er.get("location", "Unspecified area"))
+        base["target_object"] = str(er.get("target_object", "") or "")
+        rows.append(base)
+    return reresolve_edited_events(rows, scene_config)
 
 
 def _store_case_choice(inv_map: dict) -> None:
@@ -62,7 +142,7 @@ def _render_evidence_preview(ev: Dict[str, Any], case_id: str) -> None:
 
     st.markdown(f"**Linked Evidence & Provenance — `{ev['event_id']}`**")
     c1, c2, c3 = st.columns(3)
-    c1.metric("Epistemic Category", ev.get("epistemic_status", "HYPOTHETICAL"))
+    c1.metric("Epistemic Category", legacy_event_epistemic(ev))
     c2.metric("Source Type", ev.get("source_type", "HYBRID"))
     c3.metric("Review Status", ev.get("review_status", "Pending"))
 
@@ -102,7 +182,8 @@ def render_hybrid_3d_reconstruction() -> None:
     st.markdown(
         "Transform **CCTV footage**, **written incident narratives**, **voice dictation**, or a **hybrid combination** "
         "into a Blender-compiled interactive 3D forensic reconstruction. Every event retains its source reference and epistemic status "
-        "(**OBSERVED**, **INFERRED**, or **HYPOTHETICAL**)."
+        "(CCTV frames are **OBSERVED** evidence; projected positions **ESTIMATED**; cross-camera links **INFERRED**; "
+        "narratives **HYPOTHETICAL**)."
     )
 
     # Active Investigation Case Selector (strictly isolates case evidence from test/demo files)
@@ -128,12 +209,25 @@ def render_hybrid_3d_reconstruction() -> None:
     # ------------------------------------------------------------------
     # 1. Scene Environment Configuration
     # ------------------------------------------------------------------
-    with st.expander("1. Configure 3D Scene Environment & Camera Positions (Approximate Schematic)", expanded=False):
+    with st.expander("1. Configure 3D Scene Environment & Camera Positions (Approximate Schematic)", expanded=True):
+        sugg = _suggested_setting(st.session_state.get(k("h3d_cctv_events")) or [])
+        if sugg:
+            st.info("🧭 " + sugg["label"] + f" — suggested presets: {', '.join(sugg['suggested_presets'])}. "
+                    "This is a suggestion only; the environment is never chosen for you.")
         sc_col1, sc_col2, sc_col3 = st.columns([2, 1, 1])
-        scene_type = sc_col1.selectbox("Environment Preset", SCENE_TYPES, index=0, key=k("h3d_scene_type"))
+        picked_scene = sc_col1.selectbox(
+            "Environment Preset (choose explicitly)", SCENE_TYPES, index=None, key=k("h3d_scene_type"),
+            placeholder="Select an environment (none = no layout)",
+            help="No preset is assumed. Indoor presets (Room, Office, Corridor, Building Entrance, Custom) cannot "
+                 "hold vehicles. Without a choice the scene has no layout (schematic floor only).")
+        scene_type = picked_scene or NO_LAYOUT
+        if not picked_scene:
+            st.caption(f"No environment selected: using **{NO_LAYOUT}** (no walls, doors or furniture; setting not asserted).")
         custom_w = sc_col2.number_input("Width (m)", min_value=5.0, max_value=40.0, value=12.0, step=1.0, key=k("h3d_cw"))
         custom_d = sc_col3.number_input("Depth (m)", min_value=5.0, max_value=40.0, value=10.0, step=1.0, key=k("h3d_cd"))
         scene_config = build_scene_config(scene_type, custom_width=float(custom_w), custom_depth=float(custom_d))
+        st.caption(f"Setting of this preset: **{scene_config['setting']}** · drawable kinds: "
+                   f"{', '.join(scene_config['allowed_kinds'])}")
 
         c_cfg1, c_cfg2 = st.columns(2)
         with c_cfg1:
@@ -151,6 +245,11 @@ def render_hybrid_3d_reconstruction() -> None:
             oz = st.number_input("Obj Z", value=-0.2, step=0.5, key=k("h3d_objz"))
             if obj_lbl.strip():
                 scene_config["objects"] = [{"label": obj_lbl.strip(), "x": float(ox), "y": 0.85, "z": float(oz)}]
+        ovr = st.session_state.get(k("h3d_setting_override"))
+        if ovr and ovr.get("scene_type") == scene_type:
+            scene_config["setting_override"] = ovr
+            st.warning(f"INVESTIGATOR OVERRIDE recorded for '{scene_type}' by {ovr.get('reviewer')} (self-declared): "
+                       f"{ovr.get('reason')}")
 
         st.caption("⚠️ " + scene_config["geometry_disclaimer"])
 
@@ -159,7 +258,7 @@ def render_hybrid_3d_reconstruction() -> None:
     # ------------------------------------------------------------------
     st.markdown("### 2. Reconstruction Inputs (Use Any Single Method or Combine All Three)")
     in_a, in_b, in_c = st.tabs([
-        "Input A: CCTV Footage (OBSERVED / INFERRED)",
+        "Input A: CCTV Footage (ESTIMATED positions; pixels OBSERVED)",
         "Input B: Text Narrative (HYPOTHETICAL)",
         "Input C: Voice Dictation (HYPOTHETICAL)",
     ])
@@ -209,6 +308,11 @@ def render_hybrid_3d_reconstruction() -> None:
                             st.error(f"Source file missing on disk: {rec['file_path']}")
 
             reanalyse = st.checkbox("Force re-run detection & tracking on already-processed files", value=False, key=k("h3d_force_reanalyse"))
+            use_cal = st.checkbox(
+                "Use camera calibration where available", value=True, key=k("h3d_use_calibration"),
+                help="Cameras with a ground-plane calibration recorded for this case (Evidence 3D tab) and the same "
+                     "image size are projected through it (metric estimate, still ESTIMATED). Other cameras keep the "
+                     "schematic projection (not metric). No calibration is ever assumed.")
             if st.button("⚡ Analyse Selected Evidence", type="primary", disabled=not selected_records, key="h3d_btn_cctv"):
                 from services.detection import yolo_detector
                 from ui.state import sync_session_from_database
@@ -219,7 +323,7 @@ def render_hybrid_3d_reconstruction() -> None:
                         st.error(f"Cannot analyse [{rec['source_id']}] {rec['source_name']}: file missing on disk.")
                         continue
                     if rec.get("processing_status") != "Processed" or reanalyse:
-                        with st.spinner(f"Running YOLOv8 + ByteTrack on [{rec['source_id']}] {rec['source_name']}..."):
+                        with st.spinner(f"Running {_detector_label()} + ByteTrack on [{rec['source_id']}] {rec['source_name']}..."):
                             try:
                                 detections, _, _ = yolo_detector.run_cctv_detection_tracking(
                                     video_path=rec["file_path"],
@@ -244,13 +348,28 @@ def render_hybrid_3d_reconstruction() -> None:
 
                 if valid_ids:
                     sync_session_from_database()
-                    cctv_evs = extract_cctv_3d_events(valid_ids, scene_config)
+                    if use_cal:
+                        cres = extract_cctv_3d_events_calibrated(valid_ids, scene_config)
+                        cctv_evs = cres["events"]
+                        st.session_state[k("h3d_cctv_calibration")] = cres["calibration"]
+                    else:
+                        cctv_evs = extract_cctv_3d_events(valid_ids, scene_config)
+                        st.session_state[k("h3d_cctv_calibration")] = {
+                            sid: {"source_id": sid, "status": "not used", "metric": False,
+                                  "reason": "investigator chose the schematic projection"} for sid in valid_ids}
                     st.session_state[k("h3d_cctv_events")] = cctv_evs
+                    st.session_state[k("h3d_cctv_source_ids")] = list(valid_ids)
                     if cctv_evs:
-                        st.success(f"Analysed {len(valid_ids)} recording(s) and extracted {len(cctv_evs)} OBSERVED/INFERRED event(s).")
+                        st.success(f"Analysed {len(valid_ids)} recording(s) and extracted {len(cctv_evs)} event(s): "
+                                   "frames are OBSERVED evidence; projected floor positions are ESTIMATED; "
+                                   "cross-camera links INFERRED.")
                     else:
                         st.warning("Analysis completed, but no tracked objects were detected in the selected recording(s).")
 
+        if st.session_state.get(k("h3d_cctv_calibration")):
+            st.caption("Calibration status per recording (positions are ESTIMATED either way):")
+            st.dataframe(pd.DataFrame(_calibration_rows(st.session_state[k("h3d_cctv_calibration")])),
+                         hide_index=True, width="stretch")
         if st.session_state.get(k("h3d_cctv_events")):
             with st.expander(f"📋 Extracted CCTV Events ({len(st.session_state[k('h3d_cctv_events')])})", expanded=False):
                 st.dataframe(
@@ -272,43 +391,21 @@ def render_hybrid_3d_reconstruction() -> None:
             parsed = parse_narrative_to_events(narrative_text, scene_config, source_type=SOURCE_TEXT)
             st.session_state[k("h3d_text_events")] = parsed["events"]
             st.session_state[k("h3d_text_ambiguities")] = parsed["ambiguities"]
+            st.session_state[k("h3d_text_meta")] = {key: parsed.get(key) for key in (
+                "interactions", "vehicle_mentions", "negated_mentions", "outdoor_locations", "entities")}
             st.success(f"Extracted {len(parsed['events'])} HYPOTHETICAL event(s) from text narrative.")
 
         if st.session_state.get(k("h3d_text_ambiguities")):
             for amb in st.session_state[k("h3d_text_ambiguities")]:
                 st.warning(f"Ambiguity / Missing Info: {amb}")
+        _parse_meta_panel(st.session_state.get(k("h3d_text_meta")) or {})
 
         if st.session_state.get(k("h3d_text_events")):
             st.markdown("**Review & Edit Extracted Text Events Before 3D Generation**")
-            txt_df = pd.DataFrame(st.session_state[k("h3d_text_events")])
-            edited_txt = st.data_editor(
-                txt_df[["event_id", "timestamp_sec", "time_label", "entity_label", "action", "location", "target_object"]],
-                num_rows="dynamic",
-                hide_index=True,
-                width="stretch",
-                key=k("h3d_text_editor"),
-            )
-            # Sync edits back and re-resolve 3D coordinates when location changes
-            updated_rows = []
-            orig_map = {r["event_id"]: r for r in st.session_state[k("h3d_text_events")]}
-            prev_x, prev_z = 0.0, 0.0
-            for idx, er in edited_txt.iterrows():
-                base = dict(orig_map.get(er["event_id"], st.session_state[k("h3d_text_events")][0]))
-                base["timestamp_sec"] = float(er.get("timestamp_sec", 0.0) or 0.0)
-                base["end_sec"] = base["timestamp_sec"] + 3.5
-                base["time_label"] = str(er.get("time_label", ""))
-                base["entity_label"] = str(er.get("entity_label", "Person 1"))
-                base["action"] = str(er.get("action", "walks"))
-                base["location"] = str(er.get("location", "Unspecified area"))
-                base["target_object"] = str(er.get("target_object", ""))
-                dx, dz = resolve_location_coords(base["location"], scene_config, fallback_idx=idx)
-                base["pos_x"] = dx if idx == 0 else prev_x
-                base["pos_z"] = dz if idx == 0 else prev_z
-                base["dest_x"] = dx
-                base["dest_z"] = dz
-                prev_x, prev_z = dx, dz
-                updated_rows.append(base)
-            st.session_state[k("h3d_text_events")] = updated_rows
+            edited_txt = _events_editor(st.session_state[k("h3d_text_events")], k("h3d_text_editor"))
+            # Sync edits back; each entity keeps its own previous position, interactions never move anyone
+            st.session_state[k("h3d_text_events")] = _sync_edits(edited_txt, st.session_state[k("h3d_text_events")],
+                                                                 scene_config)
 
     with in_c:
         st.caption("Record voice narration with your microphone or upload an audio clip. Original recording and original-language transcript are preserved.")
@@ -344,38 +441,19 @@ def render_hybrid_3d_reconstruction() -> None:
                     ev["evidence_id"] = vres.get("source_id", "")
                     ev["source_ref"] = vres.get("audio_path", "")
                 st.session_state[k("h3d_voice_events")] = parsed_v["events"]
+                st.session_state[k("h3d_voice_meta")] = {key: parsed_v.get(key) for key in (
+                    "interactions", "vehicle_mentions", "negated_mentions", "outdoor_locations", "entities")}
+                st.session_state[k("h3d_voice_ambiguities")] = parsed_v["ambiguities"]
                 st.success(f"Extracted {len(parsed_v['events'])} HYPOTHETICAL event(s) from voice narration.")
+        for amb in st.session_state.get(k("h3d_voice_ambiguities")) or []:
+            st.warning(f"Ambiguity / Missing Info: {amb}")
+        _parse_meta_panel(st.session_state.get(k("h3d_voice_meta")) or {})
 
         if st.session_state.get(k("h3d_voice_events")):
             st.markdown("**Review & Edit Extracted Voice Events Before 3D Generation**")
-            v_df = pd.DataFrame(st.session_state[k("h3d_voice_events")])
-            edited_v = st.data_editor(
-                v_df[["event_id", "timestamp_sec", "time_label", "entity_label", "action", "location", "target_object"]],
-                num_rows="dynamic",
-                hide_index=True,
-                width="stretch",
-                key=k("h3d_voice_editor"),
-            )
-            v_updated = []
-            v_orig = {r["event_id"]: r for r in st.session_state[k("h3d_voice_events")]}
-            vpx, vpz = 0.0, 0.0
-            for idx, er in edited_v.iterrows():
-                base = dict(v_orig.get(er["event_id"], st.session_state[k("h3d_voice_events")][0]))
-                base["timestamp_sec"] = float(er.get("timestamp_sec", 0.0) or 0.0)
-                base["end_sec"] = base["timestamp_sec"] + 3.5
-                base["time_label"] = str(er.get("time_label", ""))
-                base["entity_label"] = str(er.get("entity_label", "Person 1"))
-                base["action"] = str(er.get("action", "walks"))
-                base["location"] = str(er.get("location", "Unspecified area"))
-                base["target_object"] = str(er.get("target_object", ""))
-                dx, dz = resolve_location_coords(base["location"], scene_config, fallback_idx=idx)
-                base["pos_x"] = dx if idx == 0 else vpx
-                base["pos_z"] = dz if idx == 0 else vpz
-                base["dest_x"] = dx
-                base["dest_z"] = dz
-                vpx, vpz = dx, dz
-                v_updated.append(base)
-            st.session_state[k("h3d_voice_events")] = v_updated
+            edited_v = _events_editor(st.session_state[k("h3d_voice_events")], k("h3d_voice_editor"))
+            st.session_state[k("h3d_voice_events")] = _sync_edits(edited_v, st.session_state[k("h3d_voice_events")],
+                                                                  scene_config)
 
     # ------------------------------------------------------------------
     # 3. Generate Unified / Hybrid 3D Reconstruction
@@ -386,6 +464,28 @@ def render_hybrid_3d_reconstruction() -> None:
     include_cctv = g2.checkbox("Include CCTV Events", value=bool(st.session_state.get(k("h3d_cctv_events"))), key=k("h3d_inc_cctv"))
     include_text = g2.checkbox("Include Text Narrative", value=bool(st.session_state.get(k("h3d_text_events"))), key=k("h3d_inc_text"))
     include_voice = g2.checkbox("Include Voice Narrative", value=bool(st.session_state.get(k("h3d_voice_events"))), key=k("h3d_inc_voice"))
+    time_aligned = st.checkbox(
+        "Narrative times are aligned to the CCTV recording clock (investigator-declared)", value=False,
+        key=k("h3d_time_aligned"),
+        help="Leave unticked unless you have aligned them: narrative clause times and recording times are separate "
+             "clocks, so no timing comparison between them is made (TIME_BASIS_UNSYNCHRONISED).")
+    blocked = st.session_state.get(k("h3d_blocked_report"))
+    if blocked and blocked.get("scene_type") == scene_type:
+        st.error("🛑 3D generation refused: " + " ".join(e["message"] for e in blocked["errors"]))
+        with st.expander("Record an investigator override (labelled in the scene; does not resolve the conflict)"):
+            o_ok = st.checkbox("I confirm the vehicle(s) should be drawn inside this indoor layout", key=k("h3d_ovr_ok"))
+            o_reason = st.text_input("Reason (required)", key=k("h3d_ovr_reason"))
+            o_by = st.text_input("Reviewer name (self-declared, not authenticated)", key=k("h3d_ovr_by"))
+            if st.button("Record override", key=k("h3d_ovr_btn")):
+                ovr = {"confirmed": bool(o_ok), "reason": o_reason.strip(), "reviewer": o_by.strip(),
+                       "scene_type": scene_type}
+                if valid_override(ovr):
+                    st.session_state[k("h3d_setting_override")] = ovr
+                    db_manager.log_investigator_action("3D setting override recorded", "Reconstruction3D", scene_type,
+                                                       f"By {ovr['reviewer']} (self-declared): {ovr['reason']}")
+                    st.rerun()
+                else:
+                    st.error("An override needs the confirmation, a reason and a reviewer name.")
 
     if g3.button("🧊 Generate 3D Incident Reconstruction", type="primary", use_container_width=True, key="h3d_btn_generate"):
         c_evs = st.session_state.get(k("h3d_cctv_events"), []) if include_cctv else []
@@ -397,17 +497,38 @@ def render_hybrid_3d_reconstruction() -> None:
             t_evs = parse_narrative_to_events(narrative_text, scene_config, source_type=SOURCE_TEXT)["events"]
             st.session_state[k("h3d_text_events")] = t_evs
 
-        merged, conflicts = merge_and_detect_conflicts(c_evs, t_evs, v_evs)
-        sel_sid = st.session_state.get("h3d_selected_source_id")
-        if include_cctv and c_evs and sel_sid:
+        scene_config["time_aligned"] = bool(time_aligned)      # stored so a calibrated copy keeps the same clock basis
+        cal_status = st.session_state.get(k("h3d_cctv_calibration")) if c_evs else None
+        if cal_status is not None:
+            scene_config["cctv_calibration"] = cal_status
+            scene_config["cctv_source_ids"] = list(st.session_state.get(k("h3d_cctv_source_ids")) or [])
+        merged, conflicts = merge_and_detect_conflicts(c_evs, t_evs, v_evs, scene_config=scene_config,
+                                                       time_aligned=bool(time_aligned))
+        if include_cctv and c_evs:
+            # Gatekeeper on every CCTV recording the events came from (the earlier key was never set, so it never ran)
             from services.gatekeeper import authorize_operation
-            gk = authorize_operation(sel_sid, "INCIDENT_RECONSTRUCTION", case_id=active_case_id)
-            if not gk.allowed:
-                st.error(f"Evidence Gatekeeper blocked 3D reconstruction: {gk.reason}")
-                merged = []
+
+            for sid in st.session_state.get(k("h3d_cctv_source_ids")) or []:
+                gk = authorize_operation(sid, "INCIDENT_RECONSTRUCTION", case_id=active_case_id)
+                if not gk.allowed:
+                    st.error(f"Evidence Gatekeeper blocked 3D reconstruction ({sid}): {gk.reason}")
+                    merged = []
+                    break
+        override = scene_config.get("setting_override")
+        pre = validate_spec(spec_from_events(merged, scene_type=scene_type, setting_override=override,
+                                             calibration=cal_status), override) if merged else None
+        if pre and not pre["ok"]:
+            st.session_state[k("h3d_blocked_report")] = {"scene_type": scene_type, "errors": pre["errors"]}
+            db_manager.log_investigator_action("3D reconstruction refused", "Reconstruction3D", scene_type,
+                                               "; ".join(e["code"] for e in pre["errors"]))
+            st.rerun()
+        st.session_state.pop(k("h3d_blocked_report"), None)
         if not merged:
             st.warning("No events available yet. Extract events from CCTV, Text Narrative, or Voice Dictation first.")
         else:
+            scene_config["narrative_notes"] = {"text": st.session_state.get(k("h3d_text_meta")) if t_evs else None,
+                                               "voice": st.session_state.get(k("h3d_voice_meta")) if v_evs else None}
+            scene_config["validation_warnings"] = pre["warnings"] if pre else []
             active_modes = [m for m, flag in [("CCTV", bool(c_evs)), ("TEXT", bool(t_evs)), ("VOICE", bool(v_evs))] if flag]
             mode_str = "HYBRID" if len(active_modes) > 1 else (active_modes[0] if active_modes else "TEXT")
             vres_cur = st.session_state.get(k("h3d_voice_res")) or {}
@@ -427,7 +548,10 @@ def render_hybrid_3d_reconstruction() -> None:
             st.session_state[k("h3d_active_recon_id")] = rid
             with st.spinner("Compiling Blender 5.3 scene, environment & skeletal animation tracks..."):
                 try:
-                    compile_reconstruction_to_glb(rid, scene_type, merged, force=True)
+                    compile_reconstruction_to_glb(rid, scene_type, merged, force=True, setting_override=override,
+                                                  calibration=cal_status)
+                except SpecValidationError as exc:
+                    st.error(str(exc))
                 except Exception as exc:
                     st.error(f"Blender scene compilation error: {exc}")
             st.toast(f"Generated & compiled {mode_str} 3D reconstruction ({rid}).")
@@ -537,32 +661,104 @@ def render_hybrid_3d_reconstruction() -> None:
         st.warning("⚠️ **Narrative-Based Scenario:** No CCTV footage is linked to this reconstruction; all events are labelled **HYPOTHETICAL**.")
 
     if cur_conflicts:
-        st.error(f"⚠️ **{len(cur_conflicts)} Cross-Source Conflict(s) Detected** (preserved transparently without silent override):")
+        by_type: Dict[str, int] = {}
         for cf in cur_conflicts:
-            st.markdown(f"- **{cf['conflict_id']}** (@ {cf['timestamp_sec']}s): {cf['description']}")
+            by_type[cf.get("conflict_type", "LEGACY")] = by_type.get(cf.get("conflict_type", "LEGACY"), 0) + 1
+        n_warn = sum(1 for cf in cur_conflicts if cf.get("severity") == "warning")
+        st.error(f"⚠️ **{len(cur_conflicts) - n_warn} Cross-Source Conflict(s)** and **{n_warn} warning(s)** "
+                 f"({', '.join(f'{t}: {n}' for t, n in sorted(by_type.items()))}) — preserved transparently without "
+                 "silent override. Proximity warnings are not collisions and are never animated.")
+        for cf in cur_conflicts:
+            st.markdown(f"- **{cf['conflict_id']}** [{cf.get('conflict_type', 'LEGACY')}] (@ {cf['timestamp_sec']}s): "
+                        f"{cf['description']}")
 
+    # Re-check the stored session's meaning before showing any compiled scene (older sessions were compiled
+    # without this check; a refused scene is not shown, and the stored files are left untouched).
+    cur_scene_type = cur_recon.get("scene_type", "Room")
+    cur_override = (cur_scene or {}).get("setting_override")
+    # Sessions saved before calibration-aware extraction have no "cctv_calibration": they are rebuilt exactly as
+    # before (None); re-extraction with calibration is only done on request, into a NEW session (below).
+    cur_cal = (cur_scene or {}).get("cctv_calibration")
+    cur_spec = spec_from_events(cur_events, scene_type=cur_scene_type, setting_override=cur_override,
+                                calibration=cur_cal) if cur_events else None
+    cur_check = validate_spec(cur_spec, cur_override) if cur_spec else {"ok": True, "errors": [], "warnings": []}
+    if cur_spec:
+        nd = cur_spec["provenance"].get("entities_not_drawn") or []
+        st.caption(f"Scene content: {len(cur_spec['entities'])} drawn entit(y/ies) · {len(nd)} not drawn "
+                   f"(no valid floor position) · {len(cur_spec.get('interactions') or [])} narrative interaction(s) "
+                   "listed, not animated.")
+        for u in cur_spec.get("unplaced_entities") or []:
+            st.caption(f"👤 {u['label']} — HYPOTHETICAL person named in the narrative, **not placed**: {u['reason']}.")
+    has_cctv = any(e.get("source_type") == "CCTV" for e in cur_events)
+    if has_cctv and cur_cal is not None:
+        with st.expander("CCTV calibration status of this session"):
+            st.dataframe(pd.DataFrame(_calibration_rows(cur_cal)), hide_index=True, width="stretch")
+    elif has_cctv:
+        st.caption("CCTV positions in this session were saved before calibration-aware extraction: schematic "
+                   "projection (ESTIMATED, not metric), shown exactly as saved.")
+        with st.expander("Re-extract this session's CCTV with camera calibration (creates a NEW session)"):
+            st.caption("The saved session, its events, reviews and files stay unchanged. Narrative events are copied "
+                       "with new IDs; CCTV events are re-extracted from the stored observations; cameras without a "
+                       "usable calibration keep the schematic projection.")
+            if st.button("Create calibrated copy", key=k("h3d_recal_btn")):
+                sids = session_cctv_source_ids(cur_events, cur_scene)
+                from services.gatekeeper import authorize_operation
+
+                blocked_gk = next((sid for sid in sids if not authorize_operation(
+                    sid, "INCIDENT_RECONSTRUCTION", case_id=active_case_id).allowed), None)
+                if blocked_gk or not sids:
+                    st.error(f"Not created: Evidence Gatekeeper blocked {blocked_gk}." if blocked_gk else
+                             "Not created: the session's CCTV recordings could not be resolved.")
+                else:
+                    # sessions saved before the flag was stored were merged with unaligned clocks (False)
+                    res = recalibrated_session(cur_events, cur_scene, source_ids=sids,
+                                               time_aligned=bool((cur_scene or {}).get("time_aligned", False)))
+                    if not res["calibrated_sources"]:
+                        st.info("No usable calibration for these recordings in this case, so a re-extraction would only "
+                                "repeat the schematic projection. Nothing was created.")
+                    else:
+                        new_cfg = dict(cur_scene, cctv_calibration=res["calibration"], cctv_source_ids=res["source_ids"],
+                                       recalibrated_from=cur_rid)
+                        nid = save_reconstruction_session(
+                            investigation_id=active_case_id, title=f"{cur_recon['title']} (calibrated copy of {cur_rid})",
+                            mode=cur_recon["mode"], scene_type=cur_scene_type, scene_config=new_cfg,
+                            events=res["events"], conflicts=res["conflicts"],
+                            narrative_text=cur_recon.get("narrative_text") or "")
+                        db_manager.log_investigator_action("3D calibrated copy created", "Reconstruction3D", nid,
+                                                           f"From {cur_rid}; calibrated: {', '.join(res['calibrated_sources'])}")
+                        st.session_state[k("h3d_active_recon_id")] = nid
+                        st.rerun()
     compiled_glb = get_compiled_scene_path(cur_rid)
-    if not compiled_glb.is_file() and cur_events:
-        with st.spinner("Compiling Blender 5.3 scene GLB for this session..."):
-            try:
-                compiled_glb = compile_reconstruction_to_glb(cur_rid, cur_recon.get("scene_type", "Room"), cur_events)
-            except Exception as exc:
-                st.error(f"Blender scene compile failed: {exc}")
+    if not cur_check["ok"]:
+        st.error("🛑 This saved session is not shown in 3D: " + " ".join(e["message"] for e in cur_check["errors"]) +
+                 " Its stored record and files have not been changed.")
+        compiled_glb_path = None
+    else:
+        if not compiled_glb.is_file() and cur_events:
+            with st.spinner("Compiling Blender 5.3 scene GLB for this session..."):
+                try:
+                    compiled_glb = compile_reconstruction_to_glb(cur_rid, cur_scene_type, cur_events,
+                                                                 setting_override=cur_override, calibration=cur_cal)
+                except Exception as exc:
+                    st.error(f"Blender scene compile failed: {exc}")
+        compiled_glb_path = str(compiled_glb) if compiled_glb.is_file() else None
 
     selected_ev_id = st.session_state.get(k("h3d_selected_event_id"))
-    render_detroit_3d_viewer(
-        cur_scene,
-        cur_events,
-        selected_event_id=selected_ev_id,
-        compiled_glb_path=str(compiled_glb) if compiled_glb.is_file() else None,
-        height=620,
-    )
+    view_events = [dict(e, epistemic_display=legacy_event_epistemic(e)) for e in cur_events]
+    if cur_check["ok"]:
+        render_detroit_3d_viewer(
+            cur_scene,
+            view_events,
+            selected_event_id=selected_ev_id,
+            compiled_glb_path=compiled_glb_path,
+            height=620,
+        )
 
     if not cur_events:
         return
 
     st.markdown("### 4. Synchronized Event Timeline & Evidence Linkage")
-    ev_df = pd.DataFrame(cur_events)
+    ev_df = pd.DataFrame([dict(e, epistemic_status=legacy_event_epistemic(e)) for e in cur_events])
     st.dataframe(
         ev_df[[
             "event_id", "time_label", "entity_label", "action", "location",
@@ -573,7 +769,7 @@ def render_hybrid_3d_reconstruction() -> None:
     )
 
     ev_choices = {
-        f"[{e['event_id']}] {e['time_label']} — {e['entity_label']} {e['action']} ({e['epistemic_status']})": e
+        f"[{e['event_id']}] {e['time_label']} — {e['entity_label']} {e['action']} ({legacy_event_epistemic(e)})": e
         for e in cur_events
     }
     chosen_ev_lbl = st.selectbox("Inspect Event & Focus 3D Scene", list(ev_choices.keys()), key=k("h3d_ev_focus"))

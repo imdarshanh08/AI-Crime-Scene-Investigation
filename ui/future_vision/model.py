@@ -34,6 +34,7 @@ PARTS: Dict[str, str] = {
     "anti_crime": "SENTINEL · ANTI-CRIME",
     "safety": "SENTINEL · SAFETY",
     "advanced": "ADVANCED INVESTIGATIVE INTELLIGENCE",
+    "pillars": "PROPOSED INTELLIGENT CCTV & AGRI-FIND",
 }
 
 

@@ -14,6 +14,13 @@ from storage.db_manager import get_protect_alerts, get_protect_incidents, save_p
 from ui.views.protect import common as C
 
 
+def _detector_label() -> str:
+    """Display name of the detector weights in use (YOLO11s, or the YOLOv8n fallback)."""
+    from services.detection.yolo_detector import detector_label
+
+    return detector_label()
+
+
 def render_intelligence(mode: str) -> None:
     recorded = C.is_recorded(mode)
     st.caption(f"Showing what {'RECORDED (simulation sandbox)' if recorded else 'LIVE'} mode supports. "
@@ -35,7 +42,7 @@ def _visual(recorded: bool) -> None:
     with st.container(border=True):
         st.markdown("**What the detector can and cannot see**")
         st.markdown(
-            "- Objects: COCO-80 classes from YOLOv8n (for example person, car, motorcycle, bus, truck, bicycle, "
+            f"- Objects: COCO-80 classes from {_detector_label()} (for example person, car, motorcycle, bus, truck, bicycle, "
             "backpack, handbag, suitcase), tracked across sampled frames with ByteTrack.\n"
             "- Weapon-like objects: only the COCO class names knife, scissors and baseball bat. The standard weights "
             "have no firearm class and no weapon model is installed, so firearm detection is not available.\n"

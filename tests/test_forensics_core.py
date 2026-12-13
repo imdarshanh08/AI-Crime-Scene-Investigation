@@ -152,6 +152,149 @@ class SyntheticManipulationTests(unittest.TestCase):
         self.assertEqual(FX.sha256_file(self.dup), before)
         self.assertEqual(r["hash_status"], "MATCH")
 
+    def test_reencoded_deletion_detected_but_lighting_step_is_not(self):
+        # Continuous-timestamp deletion of moving scene frames should trigger T07_tampering,
+        # while a global uniform brightness step should not false-positive.
+        def _rich_frame(k: int, luma_shift: int = 0) -> np.ndarray:
+            img = _scene(k).copy()
+            # Foreground subject approaching/moving horizontally across frame so deleting 1.5s
+            # shifts both local spatial layout and frame luminance/histogram smoothly except at cut.
+            x0 = 15 + k
+            x1 = min(W, 35 + k * 2)
+            if x1 > x0:
+                img[20:155, x0:x1] = (235, 225, 215)
+            if luma_shift:
+                img = np.clip(img.astype(np.int16) + luma_shift, 0, 255).astype(np.uint8)
+            return img
+
+        def _write_frames(path: Path, seq_ids, luma_at=None):
+            c = av.open(str(path), mode="w")
+            v = c.add_stream("libx264", rate=FPS)
+            v.width, v.height, v.pix_fmt, v.time_base = W, H, "yuv420p", TB
+            v.options = {"crf": "18", "preset": "veryfast"}
+            for out_k, fid in enumerate(seq_ids):
+                shift = luma_at(out_k) if luma_at else 0
+                fr = av.VideoFrame.from_ndarray(_rich_frame(fid, shift), format="bgr24")
+                fr.pts, fr.time_base = int(round((out_k / FPS) / TB)), TB
+                for p in v.encode(fr):
+                    c.mux(p)
+            for p in v.encode(None):
+                c.mux(p)
+            c.close()
+
+        n = FPS * 8
+        del_p = self.dir / "del_reencoded.mp4"
+        idx = list(range(100)) + list(range(138, n))
+        _write_frames(del_p, idx)
+        r_del = self.run_exam(del_p)
+        self.assertIn(r_del["assessment"], (POTENTIAL_TAMPERING, HIGH_CONCERN), r_del["reason"])
+        t07_kinds = {f.kind for t in r_del["tests"] if t.test_key == "T07_tampering" for f in t.findings if f.strength != "info"}
+        self.assertTrue({"CONTINUITY_DISCONTINUITY", "SPLICE_INDICATOR"} & t07_kinds, t07_kinds)
+
+        light_p = self.dir / "light_step.mp4"
+        _write_frames(light_p, list(range(n)), luma_at=lambda k: 45 if k >= 100 else 0)
+        r_light = self.run_exam(light_p)
+        self.assertEqual(r_light["assessment"], NO_ANOMALY, r_light["reason"])
+
+    def test_structural_scene_cut_with_similar_luma_not_flagged_as_continuity(self):
+        # Fix A: two structurally unrelated scenes sharing a similar luminance/colour range
+        # (hist delta in ~0.16-0.28 < CUT_HIST 0.35, high structural MAD & dHash diff)
+        # should be classified as ABRUPT_SCENE_CHANGE (not CONTINUITY_DISCONTINUITY).
+        rng = np.random.default_rng(11)
+        bg_a = rng.integers(75, 145, size=(H, W, 3), dtype=np.uint8)
+        bg_b = rng.integers(90, 165, size=(H, W, 3), dtype=np.uint8)
+
+        def _scene_a(k: int) -> np.ndarray:
+            img = bg_a.copy()
+            for y in range(0, H, 24):
+                img[y:y + 10, :] = (185, 165, 145)
+            x = 12 + k * 2
+            img[45:105, x:x + 22] = (55, 70, 210)
+            return img
+
+        def _scene_b(k: int) -> np.ndarray:
+            img = bg_b.copy()
+            for x in range(0, W, 24):
+                img[:, x:x + 10] = (175, 155, 135)
+            y = 10 + (k - FPS * 3)
+            img[y:y + 32, 120:158] = (65, 95, 200)
+            return img
+
+        cut_p = self.dir / "similar_luma_cut.mp4"
+        c = av.open(str(cut_p), mode="w")
+        v = c.add_stream("libx264", rate=FPS)
+        v.width, v.height, v.pix_fmt, v.time_base = W, H, "yuv420p", TB
+        v.options = {"crf": "20", "preset": "veryfast"}
+        n = FPS * 5
+        for k in range(n):
+            arr = _scene_a(k) if k < FPS * 3 else _scene_b(k)
+            fr = av.VideoFrame.from_ndarray(arr, format="bgr24")
+            fr.pts, fr.time_base = int(round((k / FPS) / TB)), TB
+            for p in v.encode(fr):
+                c.mux(p)
+        for p in v.encode(None):
+            c.mux(p)
+        c.close()
+
+        r = self.run_exam(cut_p)
+        t07_non_info = {f.kind for t in r["tests"] if t.test_key == "T07_tampering" for f in t.findings if f.strength != "info"}
+        t07_all = {f.kind for t in r["tests"] if t.test_key == "T07_tampering" for f in t.findings}
+        self.assertIn("ABRUPT_SCENE_CHANGE", t07_all, r["reason"])
+        self.assertNotIn("CONTINUITY_DISCONTINUITY", t07_non_info, r["reason"])
+
+    def test_wide_shot_localized_deletion_detected_by_tier2(self):
+        # Fix B: wide-shot scene where >85% of the frame is static textured background
+        # and only a localized smoothly approaching subject undergoes a continuous-timestamp
+        # deletion caught cleanly by Tier 2 while calm controls remain NO_ANOMALY.
+        import cv2
+
+        yy, xx = np.mgrid[0:H, 0:W]
+        bg = np.stack(
+            [
+                60 + 50 * np.sin(xx / 25.0),
+                80 + 50 * np.cos(yy / 20.0),
+                100 + 40 * np.sin((xx + yy) / 30.0),
+            ],
+            axis=-1,
+        ).clip(0, 255).astype(np.uint8)
+
+        def _wide_frame(k: int) -> np.ndarray:
+            img = bg.copy()
+            cv2.circle(
+                img,
+                (int(40 + k * 0.9), 115),
+                int(18 + 0.16 * k),
+                (210, 202, 195),
+                -1,
+                cv2.LINE_AA,
+            )
+            return cv2.GaussianBlur(img, (5, 5), 1.2)
+
+        def _emit(path: Path, ids):
+            c = av.open(str(path), mode="w")
+            v = c.add_stream("libx264", rate=FPS)
+            v.width, v.height, v.pix_fmt, v.time_base = W, H, "yuv420p", TB
+            v.options = {"crf": "18", "preset": "veryfast"}
+            for out_k, fid in enumerate(ids):
+                fr = av.VideoFrame.from_ndarray(_wide_frame(fid), format="bgr24")
+                fr.pts, fr.time_base = int(round((out_k / FPS) / TB)), TB
+                for p in v.encode(fr):
+                    c.mux(p)
+            for p in v.encode(None):
+                c.mux(p)
+            c.close()
+
+        n = FPS * 6
+        clean_p = self.dir / "wide_clean.mp4"
+        _emit(clean_p, list(range(n)))
+        self.assertEqual(self.run_exam(clean_p)["assessment"], NO_ANOMALY)
+
+        del_p = self.dir / "wide_del.mp4"
+        _emit(del_p, list(range(68)) + list(range(103, n)))
+        r_del = self.run_exam(del_p)
+        self.assertIn(r_del["assessment"], (POTENTIAL_TAMPERING, HIGH_CONCERN), r_del["reason"])
+
+
 
 class QueueAndReportTests(TempDatabaseCase):
     def test_queue_hash_mismatch_review_and_pdfs(self):

@@ -54,6 +54,46 @@ def _snapshot_sqlite(src: Path, dst: Path) -> None:
         sconn.close()
 
 
+_LEGACY_ROOTS = (r"C:\CrimeInvestigationAI", "C:/CrimeInvestigationAI")
+
+
+def _rebase_fixture_paths(db_path: Path, tmp_root: Path) -> None:
+    r"""The legacy snapshot stores absolute paths from when the project lived at C:\CrimeInvestigationAI.
+    Point them at COPIES under tmp_root/legacy_root (copied from the current repository), never at the real files, so a
+    test that deletes "its" evidence file can only delete a temporary copy. Only the isolated database copy is changed;
+    the fixture database itself is never written."""
+    if not db_path.is_file():
+        return
+    base = tmp_root / "legacy_root"
+
+    def _rebase(value):
+        if not isinstance(value, str):
+            return value
+        for old in _LEGACY_ROOTS:
+            if value.startswith(old):
+                rel = value[len(old):].lstrip("\/")
+                dst = base / rel
+                src = ROOT / rel
+                if src.is_file() and not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                return str(dst)
+        return value
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.create_function("trace_rebase", 1, _rebase)
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        for t in tables:
+            cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{t}")') if (r[2] or "").upper() in ("", "TEXT")]
+            for c in cols:
+                conn.execute(f'UPDATE "{t}" SET "{c}" = trace_rebase("{c}") WHERE substr("{c}", 1, ?) IN (?, ?)',
+                             (len(_LEGACY_ROOTS[0]), *_LEGACY_ROOTS))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _apply_isolated_paths(tmp_root: Path, copy_real_dbs: bool = False) -> Dict[str, Any]:
     """Redirect all 4 SQLite DBs and upload/output dirs into tmp_root."""
     saved: Dict[str, Any] = {
@@ -85,6 +125,9 @@ def _apply_isolated_paths(tmp_root: Path, copy_real_dbs: bool = False) -> Dict[s
         _snapshot_sqlite(snap / "cross_camera_links.db" if use_snap else _config.CROSS_CAMERA_DB_PATH, cross_cam_db)
         _snapshot_sqlite(snap / "evidence_graph_relationships.db" if use_snap else _config.CROSS_MODAL_DB_PATH,
                          cross_modal_db)
+        if use_snap:
+            for _copy in (master_db, events_db, cross_cam_db, cross_modal_db):
+                _rebase_fixture_paths(_copy, tmp_root)
 
     os.environ["TRACE_AI_UPLOAD_DIR"] = str(upload_dir)
     os.environ["TRACE_AI_OUTPUT_DIR"] = str(output_dir)

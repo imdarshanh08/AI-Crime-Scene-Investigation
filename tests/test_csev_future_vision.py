@@ -158,11 +158,11 @@ class CsevPageTests(TempDatabaseCase):
         self.assertEqual([x.value for x in at.exception], [])
         return at
 
-    def test_flagship_renders_in_anti_crime_with_components_and_diagrams(self):
+    def test_flagship_renders_once_with_components_and_diagrams(self):
         at = self._open()
-        self.assertEqual(len(at.tabs), 7)
+        self.assertEqual(len(at.tabs), 8)
         blobs = " ".join(el.value for el in at.get("html"))
-        self.assertIn('class="fv-wrap fv-flag"', blobs)
+        self.assertGreaterEqual(blobs.count('class="fv-wrap fv-flag"'), 2)
         self.assertIn(R.e(CS.NAME), blobs)
         self.assertIn('aria-label="Workflow: CSEV architecture"', blobs)
         self.assertIn("Illustrative one-hour evidence timeline", blobs)
@@ -170,7 +170,8 @@ class CsevPageTests(TempDatabaseCase):
             self.assertIn(f'aria-label="Workflow: {R.e(name)}"', blobs)
         csev_buttons = [b.label for b in at.button if b.key and b.key.startswith("fv_csev_open_")]
         self.assertEqual(csev_buttons, [f"Open: {n}" for n in COMPONENT_NAMES])
-        self.assertEqual(len([b for b in at.button if b.key and b.key.startswith("fv_open_")]), 38)
+        # 38 existing SENTINEL/ADVANCED + 9 Pillar 01-05 new proposed items = 47 unique cards (no duplicate CSEV)
+        self.assertEqual(len([b for b in at.button if b.key and b.key.startswith("fv_open_")]), 47)
 
     def test_inline_components_and_search(self):
         at = self._open()

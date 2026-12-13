@@ -1,11 +1,22 @@
 """CCTV Spatial Event Extractor: Converts stored YOLO + ByteTrack observations into 3D spatial events.
 
-First and last sightings of a track are OBSERVED (the detection itself) and link back to
-their source_id, camera_id, timestamp, track_id and saved frame. Movement between sampled
-detections is ESTIMATED (projected floor positions) and is only drawn between samples at
-most GAP_S apart. Cross-camera associations are INFERRED and placed as stationary markers
+Each event links back to its source_id, camera_id, timestamp, track_id and saved frame. The
+frame itself is OBSERVED evidence (media_epistemic), but the floor position of every event is
+projected from pixels onto an approximate, uncalibrated floor, so the event's epistemic_status
+is ESTIMATED (AGENTS.md D7: detections, tracks and projected positions are ESTIMATED).
+Movement between sampled detections is only drawn between samples at most GAP_S apart.
+Elevated classes (traffic light, stop sign ...) get floor_position_valid False: the bottom of
+their box is not a floor contact point and they are not placed on the floor. Cross-camera associations are INFERRED and placed as stationary markers
 at the later sighting's time: the route between the cameras is not observed, so no walk is
 generated. (The evidence-driven 3D path is services/reconstruction/scene_spec.py.)
+
+Calibration (R3D, 2026-12-06): with use_calibration=True a camera that has a usable calibration
+(the same case- and resolution-checked rule as the Evidence 3D tab, scene_spec usable_calibrations)
+is projected through its ground-plane homography (calibration.project) into metres, with an
+uncertainty radius (calibration.uncertainty_m). Those positions are still ESTIMATED (calibration
+provenance and reprojection RMS are recorded). A camera without one keeps the schematic projection
+below, labelled "uncalibrated / schematic, not metric". The default (use_calibration=False) is the
+original behaviour, so earlier callers and saved sessions are unchanged.
 """
 
 from __future__ import annotations
@@ -21,6 +32,7 @@ from services.reconstruction.event_schema import (
     Event3D,
     SOURCE_CCTV,
 )
+from services.reconstruction.spec_validation import NON_GROUND_CLASSES
 from storage import db_manager
 
 GAP_S = 2.5   # sampled detections further apart than this are not connected by a movement
@@ -54,9 +66,73 @@ def _project_to_scene(nx: float, ny: float, cam_idx: int, scene_config: Dict[str
     return x, z
 
 
+SCHEMATIC_BASIS = "uncalibrated / schematic, not metric: image position on an approximate floor"
+
+
+def _calibration_frames(sources: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Per-source calibration status (recorded in the session and the spec).
+
+    Usable calibrations come from the Evidence 3D tab's rule (scene_spec._calibration_decisions):
+    another case's calibration is never applied; one measured at another resolution is excluded
+    with its reason. Cameras calibrated in a shared 'site' frame keep that frame; separately
+    calibrated cameras are each centred on their own floor points and laid side by side, and that
+    display offset is stated (their relative placement was not measured).
+    """
+    from services.reconstruction.scene_spec import ASSUMED_METHODS, ZONE_SPACING, _calibration_decisions
+
+    usable, excluded = _calibration_decisions(sources)
+    out: Dict[str, Dict[str, Any]] = {}
+    cursor = 0.0
+    for s in sources:
+        cam, sid = s.get("camera_id"), s["source_id"]
+        cal = usable.get(cam)
+        base = {"source_id": sid, "camera_id": cam, "image_size": [int(s.get("width") or 0), int(s.get("height") or 0)]}
+        if not cal:
+            base.update({"status": "excluded" if cam in excluded else "uncalibrated",
+                         "reason": excluded.get(cam, "no calibration recorded for this camera"),
+                         "position_basis": SCHEMATIC_BASIS, "metric": False})
+            out[sid] = base
+            continue
+        site = (cal.get("camera_position") or {}).get("frame") == "site"
+        offset = [0.0, 0.0]
+        if not site:
+            xs = [float(p[0]) for p in cal["floor_points"]]
+            ys = [float(p[1]) for p in cal["floor_points"]]
+            offset = [round(cursor - min(xs), 3), round(-(min(ys) + max(ys)) / 2.0, 3)]
+            cursor += (max(xs) - min(xs)) + ZONE_SPACING
+        assumed = cal.get("method") in ASSUMED_METHODS
+        base.update({"status": "calibrated", "method": cal.get("method"), "metric": True,
+                     "reprojection_rms_m": cal.get("reprojection_rms_m"),
+                     "calibration_source_id": cal.get("source_id") or "",
+                     "calibration_updated_at": cal.get("updated_at", ""),
+                     "frame": "site" if site else "camera", "frame_offset_m": offset,
+                     "frame_note": ("shared site frame" if site else
+                                    "own calibrated floor frame, shifted by frame_offset_m for display; the relative "
+                                    "placement of separately calibrated cameras was not measured"),
+                     "position_basis": ("calibrated homography (scale from ASSUMED reference dimensions)" if assumed
+                                        else "calibrated homography (measured floor points)") +
+                                       "; metric estimate, ESTIMATED", "H": cal["H"]})
+        out[sid] = base
+    return out
+
+
+def calibration_status_public(status: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Calibration status without the homography matrix (stored in the session's scene config)."""
+    return {sid: {k: v for k, v in d.items() if k != "H"} for sid, d in (status or {}).items()}
+
+
+def extract_cctv_3d_events_calibrated(source_ids: Optional[List[str]], scene_config: Dict[str, Any]) -> Dict[str, Any]:
+    """Calibration-aware extraction: {"events": [...], "calibration": {source_id: status}}."""
+    report: Dict[str, Dict[str, Any]] = {}
+    events = extract_cctv_3d_events(source_ids, scene_config, use_calibration=True, calibration_out=report)
+    return {"events": events, "calibration": calibration_status_public(report)}
+
+
 def extract_cctv_3d_events(
     source_ids: Optional[List[str]],
     scene_config: Dict[str, Any],
+    use_calibration: bool = False,
+    calibration_out: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Build chronological OBSERVED and INFERRED Event3D records from CCTV database observations."""
     obs_df = db_manager.get_all_observations_df(modality="CCTV")
@@ -69,6 +145,12 @@ def extract_cctv_3d_events(
         return []
 
     sources_by_id = {s["source_id"]: s for s in db_manager.get_all_sources("CCTV")}
+    cal_status: Dict[str, Dict[str, Any]] = {}
+    if use_calibration:
+        sel = [sources_by_id[sid] for sid in sorted(set(obs_df["Source ID"])) if sid in sources_by_id]
+        cal_status = _calibration_frames(sel)
+        if calibration_out is not None:
+            calibration_out.update(cal_status)
     ts_col_all = "Timestamp (seconds)" if "Timestamp (seconds)" in obs_df.columns else "Timestamp Seconds"
     events: List[Event3D] = []
 
@@ -94,11 +176,23 @@ def extract_cctv_3d_events(
         # Sample up to 4 trajectory segments per track (entry, midpoints, exit)
         sample_indices = sorted({0, len(rows) // 3, (2 * len(rows)) // 3, len(rows) - 1})
         pts: List[Dict[str, Any]] = []
+        cal = cal_status.get(src_id) if cal_status.get(src_id, {}).get("status") == "calibrated" else None
         for si in sample_indices:
             r = rows[si]
             nx, ny = _parse_bbox_center(r.get("Bounding Box", "[]"), fw, fh)
-            sx, sz = _project_to_scene(nx, ny, cam_idx, scene_config)
-            pts.append({
+            unc = None
+            if cal:
+                from services.reconstruction import calibration as CAL
+
+                px, py = nx * fw, ny * fh
+                fx_m, fy_m = CAL.project(cal["H"], px, py)
+                unc = round(CAL.uncertainty_m(cal["H"], px, py, float(cal.get("reprojection_rms_m") or 0.0)), 3)
+                # floor (x, y) metres -> legacy Three.js event coordinates (x, z = -y)
+                sx = round(fx_m + cal["frame_offset_m"][0], 3)
+                sz = round(-(fy_m + cal["frame_offset_m"][1]), 3)
+            else:
+                sx, sz = _project_to_scene(nx, ny, cam_idx, scene_config)
+            pts.append({"unc": unc,
                 "t": float(r.get(ts_col) or 0.0),
                 "t_label": str(r.get("Timestamp") or ""),
                 "x": sx,
@@ -113,6 +207,8 @@ def extract_cctv_3d_events(
             "person" if str(obj_cls).lower() == "person" else "object"
         )
         entity_label = f"{str(obj_cls).title()} [{track_id}]"
+        cls_low = str(obj_cls).lower()
+        ground = cls_low not in NON_GROUND_CLASSES
 
         for k in range(len(pts)):
             cur = pts[k]
@@ -130,7 +226,22 @@ def extract_cctv_3d_events(
             else:
                 action = "walks" if entity_type == "person" else "moves"
             moving = connected and dist >= 0.05
-            status = EPISTEMIC_ESTIMATED if moving else EPISTEMIC_OBSERVED
+            status = EPISTEMIC_ESTIMATED          # projected floor position, moving or not, calibrated or not
+            if cal:
+                floor_note = (f"floor position from the camera's ground-plane calibration ({cal['method']}, reprojection "
+                              f"RMS {float(cal.get('reprojection_rms_m') or 0):.3f} m, uncertainty about "
+                              f"{cur['unc']:.2f} m; metric estimate, ESTIMATED)")
+                pos_text = ("Detection in the original frame (pixels OBSERVED); " + floor_note + "."
+                            if not moving else "Straight-line movement between two sampled detections; " + floor_note +
+                            "; the frames in between were not sampled here.")
+            else:
+                pos_text = ("Detection in the original frame (pixels OBSERVED); floor position projected from "
+                            "2D pixels onto an approximate, uncalibrated floor (ESTIMATED, not metric)."
+                            if not moving else
+                            "Straight-line movement between two sampled detections (projected positions, "
+                            "ESTIMATED); the frames in between were not sampled here.")
+                if use_calibration and moving:
+                    pos_text += " Uncalibrated camera: schematic positions, not metric."
 
             end_t = nxt["t"] if connected else cur["t"] + 0.5
             events.append(Event3D(
@@ -156,12 +267,15 @@ def extract_cctv_3d_events(
                 camera_id=cam_id,
                 confidence=round(cur["conf"], 2),
                 epistemic_status=status,
-                uncertainty_reason=("Detection observed; floor position projected from 2D pixels onto an approximate "
-                                    "floor plane." if not moving else
-                                    "Straight-line movement between two sampled detections (projected positions); "
-                                    "the frames in between were not sampled here."),
+                uncertainty_reason=(("Elevated object: the bottom of its box is not a floor contact point, so it has "
+                                     "no floor position (timeline only). " if not ground else "") + pos_text),
                 review_status=cur["review"],
             ))
+            events[-1].__dict__.update({"object_class": cls_low, "media_epistemic": EPISTEMIC_OBSERVED,
+                                        "position_epistemic": EPISTEMIC_ESTIMATED, "floor_position_valid": ground})
+            if use_calibration:
+                events[-1].__dict__.update({"calibration_status": cal_status.get(src_id, {}).get("status", "uncalibrated"),
+                                            "position_uncertainty_m": cur["unc"]})
 
     # INFERRED cross-camera associations: stationary markers at the later sighting, no walk
     first_seen = {(r["Source ID"], r["Track ID"]): float(r[ts_col_all])
@@ -205,4 +319,11 @@ def extract_cctv_3d_events(
         pass
 
     events.sort(key=lambda e: (e.timestamp_sec, e.event_id))
-    return [e.to_dict() for e in events]
+    out = []
+    for e in events:
+        d = e.to_dict()
+        d.update({k: v for k, v in e.__dict__.items() if k in ("object_class", "media_epistemic",
+                                                                "position_epistemic", "floor_position_valid",
+                                                                "calibration_status", "position_uncertainty_m")})
+        out.append(d)
+    return out

@@ -292,13 +292,16 @@ def run_unified_forensic_examination(
             ela_p95 = float(rep.get("ela_p95", 0.0) or 0.0)
             ela_max = float(rep.get("ela_max", 0.0) or 0.0)
             exif = rep.get("exif") or {}
+            ts_flag = next((i for i in rep.get("indicators") or []
+                            if isinstance(i, dict) and i.get("kind") == "EXIF_TIMESTAMP_INCONSISTENT"), None)
             tests.extend(
                 [
                     {
                         "test_key": "DF_IMG_EXIF",
                         "title": "Image EXIF & Container Metadata",
-                        "status": "PASS" if exif else "WARNING",
-                        "summary": f"Format {rep.get('file_format', '?')}, EXIF tags: {len(exif)}",
+                        "status": "PASS" if (exif and not ts_flag) else "WARNING",
+                        "summary": f"Format {rep.get('file_format', '?')}, EXIF tags: {len(exif)}"
+                                   + (f". {ts_flag['detail']}" if ts_flag else ""),
                         "metrics": {"width": rep.get("width"), "height": rep.get("height")},
                     },
                     {

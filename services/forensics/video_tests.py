@@ -44,6 +44,16 @@ CUT_HIST = 0.35              # histogram distance floor for an abrupt change
 CUT_MAD = 12.0               # luminance change floor for an abrupt change
 CUT_DHASH = 20               # structural change (bits of 64) to rule out lighting changes
 CUT_ROBUST_Z = 10.0          # and an outlier vs this video's own frame-to-frame changes
+# Same-scene temporal splice / deletion where timestamps were made continuous by re-encoding:
+CONT_MAD_FLOOR = 4.0         # minimum frame luminance shift at a deletion cut
+CONT_HIST_FLOOR = 0.03       # minimum histogram shift at a deletion cut
+CONT_MOTION_FLOOR = 10.0     # minimum block-max thumbnail change (excludes smooth slow scenes)
+CONT_NB_NORM_MAD = 2.5       # demeaned thumbnail jump vs immediate neighbors (rejects global lighting steps)
+CONT_NB_HIST = 2.8           # histogram jump vs immediate neighbors
+CONT_NB_MOTION = 3.0         # block-max motion jump vs immediate neighbors
+CONT_LOCAL_HIST_Z = 6.0      # local sliding-window z-score of histogram shift
+CONT_SPATIAL_SHARE = 0.45    # demeaned-thumb diff / raw mad >= 0.45 (rejects global exposure/lighting steps)
+CONT_WIN = 15                # +/- frames for local baseline window (excluding +/- 1 around candidate)
 SIZE_SHIFT_RATIO = 3.0       # median P-frame size changes by > 3x across a boundary
 OBSTRUCT_EDGE = 0.004        # < 0.4 % edge pixels ...
 OBSTRUCT_STD = 10.0          # ... and near-uniform luminance = blank/covered view
@@ -416,6 +426,67 @@ def test_compression(pr: ProbeResult) -> TestResult:
 # ---------------------------------------------------------------------------
 # Test 7: combined tampering indicators
 # ---------------------------------------------------------------------------
+def _find_continuity_discontinuities(
+    ff: FrameFeatures,
+    cut_mask: np.ndarray,
+    mad: np.ndarray,
+    hd: np.ndarray,
+) -> Tuple[List[int], np.ndarray]:
+    """Detect isolated single-transition jumps (e.g. re-encoded frame deletions) within one scene.
+
+    Uses illumination-demeaned 32x18 thumbnails so global lighting shifts stay near 1x,
+    and requires an isolated spike above both adjacent intervals across spatial contrast,
+    block-max motion, and histogram distance simultaneously.
+    """
+    n = len(ff)
+    if n < 6 or ff.thumb is None or len(ff.thumb) != n:
+        return [], np.zeros(n, dtype=float)
+    mot = np.nan_to_num(ff.motion, nan=0.0)
+    th = ff.thumb.astype(np.float32)
+    th_n = th - th.mean(axis=(1, 2), keepdims=True)
+    nm = np.zeros(n, dtype=float)
+    nm[1:] = np.abs(th_n[1:] - th_n[:-1]).mean(axis=(1, 2))
+    nb_mot = np.zeros(n, dtype=float)
+    hits: List[int] = []
+    z = np.nan_to_num(_robust_z(mad), nan=0.0)
+    for k in range(2, n - 1):
+        if cut_mask[k] or cut_mask[k - 1] or cut_mask[k + 1]:
+            continue
+        tier1 = (
+            mad[k] >= CONT_MAD_FLOOR
+            and hd[k] >= CONT_HIST_FLOOR
+            and mot[k] >= CONT_MOTION_FLOOR
+        )
+        # Wide-shot CCTV can have localized motion discontinuities with smaller
+        # full-frame histogram delta; catch strong local surges cleanly.
+        tier2 = (
+            mad[k] >= 2.8
+            and hd[k] >= 0.018
+            and mot[k] >= 6.5
+            and z[k] >= 10.0
+        )
+        if not (tier1 or tier2):
+            continue
+        if (nm[k] / max(mad[k], 1e-6)) < CONT_SPATIAL_SHARE:
+            continue
+        nb_nm = nm[k] / max(nm[k - 1], nm[k + 1], 0.4)
+        nb_hd = hd[k] / max(hd[k - 1], hd[k + 1], 0.005)
+        nb_mot[k] = mot[k] / max(mot[k - 1], mot[k + 1], 1.0)
+        if tier1:
+            if nb_nm < CONT_NB_NORM_MAD or nb_hd < CONT_NB_HIST or nb_mot[k] < CONT_NB_MOTION:
+                continue
+        else:
+            if nb_nm < 5.0 or nb_hd < 3.8 or nb_mot[k] < 6.0:
+                continue
+        wh = np.concatenate([hd[max(1, k - CONT_WIN):max(1, k - 1)], hd[min(n, k + 2):min(n, k + CONT_WIN + 1)]])
+        mh = float(np.median(wh)) if len(wh) else 0.0
+        sh = float(np.median(np.abs(wh - mh)) * 1.4826) if len(wh) else 0.0
+        loc_hd = (hd[k] - mh) / max(sh, 0.002)
+        if loc_hd >= (CONT_LOCAL_HIST_Z if tier1 else 7.5):
+            hits.append(k)
+    return hits, nb_mot
+
+
 @_timed
 def test_tampering(ff: Optional[FrameFeatures], others: List[TestResult]) -> TestResult:
     if ff is None or len(ff) < 10:
@@ -427,8 +498,11 @@ def test_tampering(ff: Optional[FrameFeatures], others: List[TestResult]) -> Tes
     z = np.nan_to_num(_robust_z(mad), nan=0.0)
     ham = np.zeros(n)
     ham[1:] = _popcount(ff.dhash[1:] ^ ff.dhash[:-1])
-    cut = (hd > CUT_HIST) & (mad > CUT_MAD) & (ham > CUT_DHASH) & (z > CUT_ROBUST_Z)
+    orig_cut = (hd > CUT_HIST) & (mad > CUT_MAD) & (ham > CUT_DHASH) & (z > CUT_ROBUST_Z)
+    struct_cut = (mad > CUT_MAD * 1.5) & (ham > CUT_DHASH) & (z > CUT_ROBUST_Z) & (hd > 0.12)
+    cut = orig_cut | struct_cut
     cut_idx = list(np.flatnonzero(cut))
+    disc_idx, nb_mot = _find_continuity_discontinuities(ff, cut, mad, hd)
 
     other_findings = [f for r in others for f in r.findings if f.strength != INFO]
     tol = max(3.0 / fps, 0.15)
@@ -453,6 +527,26 @@ def test_tampering(ff: Optional[FrameFeatures], others: List[TestResult]) -> Tes
                 "or exported footage this can be ordinary.",
                 t_start=t, t_end=t, frame_start=int(i), frame_end=int(i), metric_name="hist_distance",
                 metric_value=round(float(hd[i]), 3), threshold=CUT_HIST))
+    for i in disc_idx:
+        t = float(ff.t[i])
+        support = [f for f in other_findings
+                   if f.t_start is not None and (f.t_start - tol) <= t <= ((f.t_end or f.t_start) + tol)]
+        kinds = sorted({f.kind for f in support})
+        if support:
+            findings.append(Finding(
+                "T07_tampering", "SPLICE_INDICATOR", STRONG,
+                f"Isolated frame-continuity discontinuity at {t:.2f} s coincides with: {', '.join(kinds)}. "
+                "Consistent with an edit point or deleted segment.",
+                t_start=t, t_end=t, frame_start=int(i), frame_end=int(i),
+                metric_name="neighbor_motion_ratio", metric_value=round(float(nb_mot[i]), 2), threshold=CONT_NB_MOTION))
+        else:
+            findings.append(Finding(
+                "T07_tampering", "CONTINUITY_DISCONTINUITY", STRONG,
+                f"Isolated within-scene motion/contrast jump at {t:.2f} s ({nb_mot[i]:.2f}x adjacent transitions; "
+                f"hist {hd[i]:.3f}) with continuous timestamps. Normal continuous footage does not jump across "
+                "all three signals in a single interval; consistent with re-encoded frame removal, not proof alone.",
+                t_start=t, t_end=t, frame_start=int(i), frame_end=int(i),
+                metric_name="neighbor_motion_ratio", metric_value=round(float(nb_mot[i]), 2), threshold=CONT_NB_MOTION))
     # Inserted segment: two abrupt changes within INSERT_MAX_S where the picture after the second
     # change matches the picture before the first, i.e. the original scene resumes (A | B | A).
     for k, i in enumerate(cut_idx):
@@ -480,10 +574,13 @@ def test_tampering(ff: Optional[FrameFeatures], others: List[TestResult]) -> Tes
                 "T07_tampering", "CORROBORATED_INDICATORS", STRONG,
                 f"{a.kind} ({a.test_key}) and {b.kind} ({b.test_key}) occur within 1 s of each other at "
                 f"{a.t_start:.2f} s.", t_start=a.t_start, t_end=b.t_end or b.t_start))
-    metrics = {"abrupt_changes": len(cut_idx), "splice_indicators": sum(1 for f in findings if f.kind == "SPLICE_INDICATOR"),
+    metrics = {"abrupt_changes": len(cut_idx), "continuity_discontinuities": len(disc_idx),
+               "splice_indicators": sum(1 for f in findings if f.kind == "SPLICE_INDICATOR"),
                "corroborated_pairs": sum(1 for f in findings if f.kind == "CORROBORATED_INDICATORS"),
-               "criteria": f"hist>{CUT_HIST}, luma>{CUT_MAD}, structure>{CUT_DHASH}/64 bits, robust z>{CUT_ROBUST_Z}"}
-    summary = (f"{metrics['abrupt_changes']} abrupt scene change(s), {metrics['splice_indicators']} coinciding with other "
+               "criteria": f"hist>{CUT_HIST}, luma>{CUT_MAD}, structure>{CUT_DHASH}/64 bits, robust z>{CUT_ROBUST_Z}; "
+                           f"continuity nb_norm>={CONT_NB_NORM_MAD}, nb_hist>={CONT_NB_HIST}, nb_mot>={CONT_NB_MOTION}"}
+    summary = (f"{metrics['abrupt_changes']} abrupt scene change(s), {metrics['continuity_discontinuities']} "
+               f"within-scene discontinuity jump(s), {metrics['splice_indicators']} coinciding with other "
                "indicators. Indicators suggest where to look; no algorithm detects every manipulation.")
     return TestResult("T07_tampering", COMPLETED, summary, metrics, findings)
 

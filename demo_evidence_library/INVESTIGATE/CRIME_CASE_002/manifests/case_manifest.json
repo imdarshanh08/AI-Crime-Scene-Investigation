@@ -1,0 +1,136 @@
+{
+  "case_id": "CRIME_CASE_002",
+  "domain": "INVESTIGATE",
+  "generated_utc": "2026-12-06T16:56:23.984066+00:00",
+  "total_bytes": 21681263,
+  "files": [
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/audio/CRIME_CASE_002_DERIVATIVE_FrontLeft_16k.wav",
+      "filename": "CRIME_CASE_002_DERIVATIVE_FrontLeft_16k.wav",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 2585820,
+      "sha256": "246be8fd42c0d9a89d3cda4e488306840de2268df12d7262565d5c128d7d9060",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/audio/HollywoodFLPD_TMobile_Burglary_CAM_FrontLeft.mp3",
+      "filename": "HollywoodFLPD_TMobile_Burglary_CAM_FrontLeft.mp3",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 972644,
+      "sha256": "432c455e12e2f41adc3a0af2805611d0f53cd66eacd946e698ca19cc403fd202",
+      "source_org": "Hollywood Police Dept. / HCTV (Internet Archive)",
+      "licence": "Public Municipal Police Appeal",
+      "source_url": "https://archive.org/download/hctvfl-Surveillance_Video_-_Suspects_Smash_Through_T-Mobile_Store_-_Front_Left/Surveillance_Video_-_Suspects_Smash_Through_T-Mobile_Store_-_Front_Left.mp3"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/case_context/INCIDENT_SUMMARY.md",
+      "filename": "INCIDENT_SUMMARY.md",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1452,
+      "sha256": "a31dc510b4608823dedb7959d1ff2668eab6b2f256e0ce5597b1d9a9da3ad3aa",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/derivatives/CRIME_CASE_002_DERIVATIVE_FrontLeft_TAMPER_cut_demo.mp4",
+      "filename": "CRIME_CASE_002_DERIVATIVE_FrontLeft_TAMPER_cut_demo.mp4",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 2786925,
+      "sha256": "c5c98e54ee366cbe2e7592f963b7c355ae938b71a0ed4a37bf711c2d2f2c2c8f",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/documents/HollywoodFLPD_TMobile_Appeal_Summary.txt",
+      "filename": "HollywoodFLPD_TMobile_Appeal_Summary.txt",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 428,
+      "sha256": "371559f5140a9acb4ba9afe3409f4c8af059980c053495727c75a330d15fbccc",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/original_videos/HollywoodFLPD_TMobile_Burglary_CAM_BackLeft.mp4",
+      "filename": "HollywoodFLPD_TMobile_Burglary_CAM_BackLeft.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 6833341,
+      "sha256": "301c31155957fd2b914d74fbc5224ecf7089c5f946ab1ad49fb1e97485239d8f",
+      "source_org": "Hollywood Police Dept. / HCTV (Internet Archive)",
+      "licence": "Public Municipal Police Appeal",
+      "source_url": "https://archive.org/download/hctvfl-Surveillance_Video_-_Suspects_Smash_Through_T-Mobile_Store_Back_Left/Surveillance_Video_-_Suspects_Smash_Through_T-Mobile_Store_Back_Left.mp4"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/original_videos/HollywoodFLPD_TMobile_Burglary_CAM_FrontLeft.mp4",
+      "filename": "HollywoodFLPD_TMobile_Burglary_CAM_FrontLeft.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 8333043,
+      "sha256": "48d7de31b42842587a2654257cea59e8ac6fc68c40925006db7b86f326c63f78",
+      "source_org": "Hollywood Police Dept. / HCTV (Internet Archive)",
+      "licence": "Public Municipal Police Appeal",
+      "source_url": "https://archive.org/download/hctvfl-Surveillance_Video_-_Suspects_Smash_Through_T-Mobile_Store_-_Front_Left/Surveillance_Video_-_Suspects_Smash_Through_T-Mobile_Store_-_Front_Left.mp4"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/photographs/CRIME_CASE_002_DERIVED_STILL_BackLeft_t15s.jpg",
+      "filename": "CRIME_CASE_002_DERIVED_STILL_BackLeft_t15s.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 88070,
+      "sha256": "d94749231982cac93b83976341bac645a7b2d28564a5de8de0219b8c45603386",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_002",
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/photographs/CRIME_CASE_002_DERIVED_STILL_FrontLeft_t15s.jpg",
+      "filename": "CRIME_CASE_002_DERIVED_STILL_FrontLeft_t15s.jpg",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 79540,
+      "sha256": "95aaf6804948ce97ae0f9a61aeeb4cf387d8a55e2ee8ed0c7374403e38cd1736",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [],
+    "HOME_CASE_002_crops": [],
+    "CRIME_CASE_001_cut": null,
+    "CRIME_CASE_002_cut": {
+      "cut_start_s": 20.0,
+      "cut_end_s": 24.0,
+      "cached": true
+    },
+    "PROTECT_CASE_002_blackout": null
+  }
+}

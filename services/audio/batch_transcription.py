@@ -82,8 +82,11 @@ def submit_batch(case_id: str, model_size: str = "tiny", device: str = "cpu",
     with _LOCK:
         if any(j["case_id"] == case_id and j["status"] in ACTIVE for j in _JOBS.values()):
             raise ValueError("A transcription batch is already running for this investigation.")
-    sources = [s for s in db_manager.get_sources_for_case(case_id, exclude_test=True)
-               if s.get("modality") in ("Audio", "CCTV")]
+    sources = sorted(
+        (s for s in db_manager.get_sources_for_case(case_id, exclude_test=True)
+         if s.get("modality") in ("Audio", "CCTV")),
+        key=lambda s: (str(s.get("upload_time") or ""), str(s.get("source_id") or "")),
+    )
     if not sources:
         raise ValueError("This investigation has no audio or CCTV recordings.")
     job_id = f"ABATCH-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"

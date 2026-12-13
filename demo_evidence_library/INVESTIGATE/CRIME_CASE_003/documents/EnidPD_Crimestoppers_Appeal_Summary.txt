@@ -1,0 +1,5 @@
+INCIDENT: Vehicle Burglaries - Brookside Addition, Enid, OK
+DATE: 2019-12-13 (Appeal published 2019-12-15 / archived 2019-12-23)
+AGENCY: City of Enid Police Department / Crime Stoppers
+SUMMARY: Surveillance video shows a male suspect wearing a brown jacket entering vehicles in the Brookside Addition.
+NOTE: No standalone police incident report PDF was publicly downloadable; MuckRock FOIA API required auth (401).

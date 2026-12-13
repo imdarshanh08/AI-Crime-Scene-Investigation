@@ -12,7 +12,11 @@ Supports:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
+
+# A neutral choice: no walls, doors or furniture, setting not asserted. Used when the investigator
+# has not chosen an environment, so no indoor (or outdoor) layout is ever assumed by default.
+NO_LAYOUT = "No layout (schematic floor only)"
 
 SCENE_TYPES = [
     "Room",
@@ -22,7 +26,99 @@ SCENE_TYPES = [
     "Parking Area",
     "Outdoor Area",
     "Custom",
+    NO_LAYOUT,
 ]
+
+SETTING_INDOOR = "indoor"
+SETTING_OUTDOOR = "outdoor"
+SETTING_UNSPECIFIED = "unspecified"
+_ALL_KINDS = ("person", "vehicle", "object")
+_NO_VEHICLE = ("person", "object")
+# Which entity kinds a preset layout can hold. A road vehicle cannot be drawn inside an indoor
+# preset without an explicit, labelled investigator override (spec_validation.validate_spec).
+PRESET_SETTING: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    "Room": (SETTING_INDOOR, _NO_VEHICLE),
+    "Office": (SETTING_INDOOR, _NO_VEHICLE),
+    "Corridor": (SETTING_INDOOR, _NO_VEHICLE),
+    "Building Entrance": (SETTING_INDOOR, _NO_VEHICLE),
+    "Custom": (SETTING_INDOOR, _NO_VEHICLE),        # walled custom room
+    "Parking Area": (SETTING_OUTDOOR, _ALL_KINDS),
+    "Outdoor Area": (SETTING_OUTDOOR, _ALL_KINDS),
+    NO_LAYOUT: (SETTING_UNSPECIFIED, _ALL_KINDS),
+}
+
+# Detected classes that indicate a setting. Used only to SUGGEST a preset (INFERRED), never to choose one.
+OUTDOOR_EVIDENCE_CLASSES = {"car", "truck", "bus", "motorcycle", "train", "boat", "airplane",
+                            "traffic light", "stop sign", "fire hydrant", "parking meter"}
+INDOOR_EVIDENCE_CLASSES = {"couch", "bed", "dining table", "tv", "refrigerator", "toilet", "oven", "sink",
+                           "microwave", "toaster"}
+# Narrative words that place something outside an indoor layout.
+OUTDOOR_LOCATION_WORDS = ("outside", "outdoors", "street", "road", "driveway", "parking lot", "car park",
+                          "parking", "highway", "lane", "sidewalk", "footpath", "pavement", "yard", "garden",
+                          "compound", "junction", "crossing", "crosswalk")
+# Narrative words that place an event inside a building (used only to compare the narrative's setting with
+# the setting suggested by CCTV classes; never to choose a preset).
+INDOOR_LOCATION_WORDS = ("house", "home", "room", "flat", "apartment", "office", "kitchen", "bedroom", "bathroom",
+                         "living room", "hallway", "corridor", "lobby", "inside", "indoors", "staircase", "basement")
+
+
+# An indoor word counts as the PLACE of the action only after a containment preposition or an entry verb
+# ("in the kitchen", "inside the house", "entered the house"); "went home" or "parked outside the house"
+# merely mention a building and do not place the scene indoors.
+_INDOOR_PLACE_LEAD = (r"\b(?:in|inside|into|within|entered|enters|entering|broke\s+into)\s+"
+                      r"(?:(?:the|a|an|his|her|their|my|our|this|that)\s+)?(?:[a-z]+\s+)?")
+
+
+def narrative_setting_cues(texts: Iterable[str]) -> Dict[str, Any]:
+    """Indoor / outdoor location words stated in narrative clauses (whole-word matches).
+
+    Returns {"indoor": [...], "indoor_mentions": [...], "outdoor": [...], "setting": indoor|outdoor|mixed|
+    unspecified}. "indoor" holds only words that place an action inside ("in the room", "entered the
+    house"); bare mentions ("went home", "outside the house") are only in "indoor_mentions" and do not
+    set the setting. The result is a statement of the narrative (HYPOTHETICAL), not a fact about the scene.
+    """
+    import re
+
+    found_in, found_out, mentions = set(), set(), set()
+    for t in texts:
+        low = str(t or "").lower()
+        mentions |= {w for w in INDOOR_LOCATION_WORDS if re.search(rf"\b{re.escape(w)}\b", low)}
+        found_in |= {w for w in INDOOR_LOCATION_WORDS if w not in ("inside", "indoors")
+                     and re.search(_INDOOR_PLACE_LEAD + rf"{re.escape(w)}\b", low)}
+        found_out |= {w for w in OUTDOOR_LOCATION_WORDS if re.search(rf"\b{re.escape(w)}\b", low)}
+    setting = ("mixed" if found_in and found_out else SETTING_INDOOR if found_in else
+               SETTING_OUTDOOR if found_out else SETTING_UNSPECIFIED)
+    return {"indoor": sorted(found_in), "indoor_mentions": sorted(mentions), "outdoor": sorted(found_out),
+            "setting": setting}
+
+
+def preset_setting(scene_type: str) -> Dict[str, Any]:
+    """Setting (indoor / outdoor / unspecified) and the entity kinds the preset can hold."""
+    setting, kinds = PRESET_SETTING.get(scene_type, (SETTING_INDOOR, _NO_VEHICLE))
+    return {"preset": scene_type, "setting": setting, "allowed_kinds": list(kinds)}
+
+
+def suggest_setting(class_counts: Dict[str, int] | Iterable[str]) -> Dict[str, Any]:
+    """Suggest a setting from detected object classes. INFERRED: a suggestion for the investigator, never applied."""
+    if not isinstance(class_counts, dict):
+        counts: Dict[str, int] = {}
+        for c in class_counts:
+            counts[str(c).lower()] = counts.get(str(c).lower(), 0) + 1
+    else:
+        counts = {str(k).lower(): int(v) for k, v in class_counts.items()}
+    out_cls = {c: n for c, n in counts.items() if c in OUTDOOR_EVIDENCE_CLASSES}
+    in_cls = {c: n for c, n in counts.items() if c in INDOOR_EVIDENCE_CLASSES}
+    if out_cls and not in_cls:
+        setting, presets = SETTING_OUTDOOR, ["Outdoor Area", "Parking Area", NO_LAYOUT]
+    elif in_cls and not out_cls:
+        setting, presets = SETTING_INDOOR, ["Room", "Office", NO_LAYOUT]
+    elif in_cls and out_cls:
+        setting, presets = SETTING_UNSPECIFIED, [NO_LAYOUT]
+    else:
+        setting, presets = SETTING_UNSPECIFIED, [NO_LAYOUT]
+    basis = ", ".join(f"{c} x{n}" for c, n in sorted({**out_cls, **in_cls}.items())) or "no setting-specific classes"
+    return {"setting": setting, "suggested_presets": presets, "basis": basis, "epistemic": "INFERRED",
+            "label": f"SUGGESTED setting: {setting} (INFERRED from detected classes: {basis}; not verified)"}
 
 # Base presets: floor dimensions (width, depth), walls, doors, furniture/objects, cameras, named anchors
 _PRESETS: Dict[str, Dict[str, Any]] = {
@@ -194,6 +290,14 @@ _PRESETS: Dict[str, Dict[str, Any]] = {
             "outdoor": (0.0, 0.0),
         },
     },
+    NO_LAYOUT: {
+        "floor": {"width": 20.0, "depth": 16.0, "color": "#111827"},
+        "walls": [],
+        "doors": [],
+        "furniture": [],
+        "cameras": [],
+        "anchors": {},
+    },
 }
 
 
@@ -236,6 +340,7 @@ def build_scene_config(
         base["cameras"] = cameras
     base["objects"] = objects or []
     base["scene_type"] = scene_type
+    base.update({k: v for k, v in preset_setting(scene_type).items() if k != "preset"})
     base["is_approximate_geometry"] = True
     base["geometry_disclaimer"] = (
         "APPROXIMATE SCENE GEOMETRY: Layout represents an investigator-selected spatial schematic, "

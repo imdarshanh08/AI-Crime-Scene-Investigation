@@ -32,6 +32,8 @@ class IntakeResult:
     message: str
     source: Optional[Dict[str, Any]] = None
     exam_id: Optional[str] = None   # forensic examination queued for this video
+    linkable: bool = False          # identical file held by another investigation: may be linked instead
+    sha256: str = ""
 
 
 @dataclass
@@ -54,6 +56,7 @@ class IngestResult:
     reason: str = ""                             # rejection reason (validation or hash)
     rejected_by: str = ""                        # "metadata" | "gatekeeper" | "hash" | ""
     error: Optional[BaseException] = None        # storage error, for callers that re-raise it
+    linkable: bool = False                       # duplicate held by another case: link_existing_evidence() applies
 
 
 def _queue_examination(source: Dict[str, Any], batch_id: Optional[str]) -> Optional[str]:
@@ -240,9 +243,13 @@ def ingest_evidence(
             return None
         same = [s for s in matches if s.get("investigation_id") == case_id]
         if not same:
-            # Say nothing about the other case, and never examine its evidence from here.
-            return IngestResult("duplicate", f"{name}: this exact file is already registered in another "
-                                             "investigation. It was not added to this one.", route=route, sha256=sha)
+            # Say nothing about the other case, and never examine its evidence from here. The file is not
+            # registered a second time; the caller may offer link_existing_evidence() instead.
+            return IngestResult("duplicate", f"{name}: this exact file (identical SHA-256) is already registered "
+                                             "as evidence in another investigation, so it was not registered again. "
+                                             "You can link it to this investigation instead: the same verified "
+                                             "original is used, nothing is copied, and the link is recorded in this "
+                                             "case's chain of custody.", route=route, sha256=sha, linkable=True)
         existing = same[0]
         exam_id = None
         if queue_examination:
@@ -292,6 +299,7 @@ def ingest_evidence(
         if not unassigned:
             dup = _duplicate(sha, short_id)
             if dup is not None:
+                _discard_unregistered_copy(path, wrote, sha)
                 return dup
 
     # 2. Validate: video metadata for case-bound CCTV, then the Gatekeeper check for every modality.
@@ -367,6 +375,129 @@ def ingest_evidence(
                         custody_event_id=ev_id, exam_id=exam_id, stored_path=str(path))
 
 
+def _discard_unregistered_copy(path: Path, wrote: bool, sha: str) -> None:
+    """Remove the copy an upload just wrote when that upload turned out to be a duplicate.
+
+    Only a file this call wrote, whose bytes hash to ``sha`` and which no registered source points at, is
+    removed: it is a byte-identical second copy of evidence already stored, never evidence itself.
+    """
+    if not wrote:
+        return
+    try:
+        from services.media.safe_upload import sha256_of_file
+
+        if any(str(s.get("file_path") or "") == str(path) for s in sources_with_sha256(sha)):
+            return
+        if path.is_file() and sha256_of_file(path) == sha:
+            path.unlink()
+            log.info("removed unregistered duplicate copy %s", path.name)
+    except OSError as exc:
+        log.warning("could not remove unregistered duplicate copy %s: %s", path, exc)
+
+
+def _link_source_id(sha: str, case_id: str) -> str:
+    """Deterministic exhibit ID for one file linked into one case (never a prefix of the original's ID)."""
+    import hashlib
+
+    return "lk" + hashlib.sha256(f"{sha}|{case_id}".encode()).hexdigest()[:10]
+
+
+def link_existing_evidence(
+    sha256: str,
+    case_id: str,
+    *,
+    source_name: Optional[str] = None,
+    actor: str = "Self-declared Investigator",
+    reason: str = "",
+    route: str = "INVESTIGATE case link",
+    queue_examination: Optional[bool] = None,
+    batch_id: Optional[str] = None,
+) -> IngestResult:
+    """Associate evidence already registered in another investigation with ``case_id`` (cross-case reuse).
+
+    The file is not copied and the original record, its provenance and its custody chain are not changed.
+    The stored original is re-hashed first; only an exact SHA-256 match is linked. This investigation gets its
+    own exhibit row (``lk…`` ID, its own camera/device ID) pointing at the same stored file, so its analyses,
+    reviews and custody events stay inside this investigation. The link itself is recorded in
+    ``case_evidence_links`` and as a LINKED_EXISTING_EVIDENCE custody event. Idempotent: a file already in this
+    case (registered or linked) is reported, never registered twice.
+    """
+    from services.media.safe_upload import sha256_of_file
+
+    sha = (sha256 or "").strip().lower()
+    case_id = (case_id or "").strip()
+    if not case_id or not db_manager.get_investigation(case_id):
+        return IngestResult("error", "No valid investigation is selected, so nothing was linked.", route=route, sha256=sha)
+    rows = sources_with_sha256(sha)
+    same = [r for r in rows if r.get("investigation_id") == case_id]
+    if same:
+        return IngestResult("duplicate", f"This file is already in this investigation as {same[0]['camera_id']} "
+                                         "(identical SHA-256); nothing was added.", route=route, sha256=sha,
+                            source=same[0], stored_path=str(same[0].get("file_path") or ""))
+    linked_ids = {l["link_source_id"] for l in db_manager.get_case_evidence_links()}
+    originals = [r for r in rows if r["source_id"] not in linked_ids]
+    if not originals:
+        return IngestResult("error", "No registered original with this SHA-256 exists, so nothing was linked.",
+                            route=route, sha256=sha)
+    original = next((r for r in originals if r["source_id"] == sha[:12]), originals[0])
+    path = Path(str(original.get("file_path") or ""))
+    if not path.is_file():
+        return IngestResult("error", "The stored original file is missing, so nothing was linked.", route=route,
+                            sha256=sha)
+    now_sha = sha256_of_file(path)
+    if now_sha != sha:
+        try:
+            from services.gatekeeper.gatekeeper import escalate_hash_mismatch
+
+            escalate_hash_mismatch(original["source_id"], sha, now_sha, stage="CASE_LINK",
+                                   case_id=str(original.get("investigation_id") or ""),
+                                   reason="Re-verification before a cross-case link found a SHA-256 mismatch.")
+        except Exception as exc:
+            log.error("hash mismatch escalation failed for %s: %s", original["source_id"], exc)
+        return IngestResult("hash_mismatch", "The stored original no longer matches its registered SHA-256, so it "
+                                             "was not linked. The mismatch was escalated for review.", route=route,
+                            sha256=now_sha, reason="stored original SHA-256 mismatch", rejected_by="hash")
+
+    modality = str(original.get("modality") or "CCTV")
+    link_id = _link_source_id(sha, case_id)
+    device_id = db_manager.next_camera_id(ID_PREFIX.get(modality, "SRC"))
+    name = source_name or str(original.get("source_name") or path.name)
+    db_manager.save_source_record(
+        source_id=link_id, source_name=name, file_path=str(path), modality=modality, camera_id=device_id,
+        file_size_bytes=int(original.get("file_size_bytes") or path.stat().st_size), sha256_hash=sha,
+        duration_seconds=float(original.get("duration_seconds") or 0), fps=float(original.get("fps") or 0),
+        total_frames=int(original.get("total_frames") or 0), width=int(original.get("width") or 0),
+        height=int(original.get("height") or 0),
+        notes="Cross-case link: identical SHA-256 to a registered original held in another investigation. "
+              "The stored original file is shared, not copied; its own record is unchanged.",
+        investigation_id=case_id,
+    )
+    db_manager.save_case_evidence_link(link_id, case_id, original["source_id"], sha,
+                                       linked_by=f"{actor} (self-declared)", reason=reason)
+    db_manager.log_investigator_action(
+        action=f"Linked existing {modality} evidence", entity_type=modality, entity_id=link_id,
+        details=f"File: {name}, ID: {device_id}, SHA-256: {sha} (stored original re-verified; not copied)",
+    )
+    source = db_manager.get_source_by_id(link_id)
+    try:
+        ensure_lifecycle(link_id, case_id, sha, "Cross-case link to existing evidence (SHA-256 re-verified)")
+    except Exception as gk_exc:
+        log.warning("gatekeeper registration warning for %s: %s", link_id, gk_exc)
+    ev_id = ""
+    try:
+        ev_id = record_intake(case_id, link_id, sha, route, origin_ref=name, actor=actor,
+                              action="LINKED_EXISTING_EVIDENCE",
+                              note="identical SHA-256 to a registered original; stored file re-verified; "
+                                   "original record unchanged" + (f"; reason={reason}" if reason else ""))
+    except Exception as coc_exc:
+        log.warning("link custody event not written for %s: %s", link_id, coc_exc)
+    want_exam = (modality == "CCTV") if queue_examination is None else queue_examination
+    exam_id = _queue_examination(source, batch_id) if want_exam and source else None
+    return IngestResult("linked", f"{name} linked to this investigation as {device_id} (identical SHA-256, "
+                                  "re-verified; the original was not copied).", route=route, sha256=sha,
+                        source=source, custody_event_id=ev_id, exam_id=exam_id, stored_path=str(path))
+
+
 def register_upload(
     uploaded_file,
     modality: str,
@@ -382,4 +513,4 @@ def register_upload(
         queue_examination=(modality == "CCTV"), batch_id=batch_id,
     )
     status = "invalid" if res.status == "hash_mismatch" else res.status
-    return IntakeResult(status, res.message, res.source, res.exam_id)
+    return IntakeResult(status, res.message, res.source, res.exam_id, linkable=res.linkable, sha256=res.sha256)

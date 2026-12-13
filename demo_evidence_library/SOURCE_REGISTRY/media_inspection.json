@@ -1,0 +1,309 @@
+{
+  "total_mb": 486.47,
+  "files": [
+    {
+      "rel_path": "FIND/HOME_CASE_001/metadata/all_labels.json",
+      "size_bytes": 340384,
+      "sha256": "789c7ba6a9ec1a79a5b7fa33ac8aebfdbba440679bb8f2dbe73958badd741910"
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/metadata/Home1-Layout.png",
+      "size_bytes": 497305,
+      "sha256": "6e0bbc1e7282b22829346334fdf1e691d0f3fee12fc791d7083f6aed5369ec71"
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_00-View1-Part2.mp4",
+      "size_bytes": 794441,
+      "sha256": "677c49796277aae8471511361475d42e462004be3a0f036362495f474925c821",
+      "video": {
+        "codec": "h264",
+        "width": 320,
+        "height": 240,
+        "fps": 29.97,
+        "duration_s": 37.2,
+        "has_audio": true,
+        "audio_codec": "mp3float"
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_00-View2-Part2.mp4",
+      "size_bytes": 840437,
+      "sha256": "1d9e592e30cbf25a5d367ec369073e71483fa67c27f14fa403c02a5cbd42f27f",
+      "video": {
+        "codec": "h264",
+        "width": 320,
+        "height": 240,
+        "fps": 29.97,
+        "duration_s": 37.2,
+        "has_audio": true,
+        "audio_codec": "mp3float"
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_03-View1-Part1.mp4",
+      "size_bytes": 1437323,
+      "sha256": "6a7d520146fcd245ebe143ad77acc5b61b323f9083dcf854913a00036a66b0b2",
+      "video": {
+        "codec": "h264",
+        "width": 320,
+        "height": 240,
+        "fps": 29.97,
+        "duration_s": 68.94,
+        "has_audio": true,
+        "audio_codec": "mp3float"
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_03-View2-Part1.mp4",
+      "size_bytes": 1484422,
+      "sha256": "d1a502e97d00a3648d64877eb04bc63b314d89fe3bc2ebd1908ec53fb85c28d1",
+      "video": {
+        "codec": "h264",
+        "width": 320,
+        "height": 240,
+        "fps": 29.97,
+        "duration_s": 68.94,
+        "has_audio": true,
+        "audio_codec": "mp3float"
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_03-View3-Part1.mp4",
+      "size_bytes": 1588782,
+      "sha256": "1cdf2ef3a25fddaf85d74899e2b9f7bbe54a361fba6c691836cfc0b730711ec2",
+      "video": {
+        "codec": "h264",
+        "width": 320,
+        "height": 240,
+        "fps": 29.97,
+        "duration_s": 68.94,
+        "has_audio": true,
+        "audio_codec": "mp3float"
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_001/original_videos/MSHome1_01_16-View1-Part1.mp4",
+      "size_bytes": 926424,
+      "sha256": "03dd35fa536cb1251a8bf5265dce8861968ba013948492c70deb266a74e69feb",
+      "video": {
+        "codec": "h264",
+        "width": 320,
+        "height": 240,
+        "fps": 29.97,
+        "duration_s": 42.98,
+        "has_audio": true,
+        "audio_codec": "mp3float"
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_002/metadata/technicalReport.pdf",
+      "size_bytes": 3614722,
+      "sha256": "9b1c06951baba1045a7126d42d6a472a1ac318c62c4efd6e42730f46376771aa"
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_002/original_videos/UMontreal_chute23_cam1.avi",
+      "size_bytes": 95766862,
+      "sha256": "6e281375eebfdd35052883a1d69f401ecd879141f049fdd6c84a50cf6e69c6ed",
+      "video": {
+        "codec": "mpeg4",
+        "width": 720,
+        "height": 480,
+        "fps": 120.0,
+        "duration_s": 44.84,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "FIND/HOME_CASE_002/original_videos/UMontreal_chute23_cam2.avi",
+      "size_bytes": 62389094,
+      "sha256": "d43588d69fe96ea35aef8b45771ed3ce498b958f4fc3956903bee3d25a8225fa",
+      "video": {
+        "codec": "mpeg4",
+        "width": 720,
+        "height": 480,
+        "fps": 120.0,
+        "duration_s": 45.02,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_001/original_videos/Armed_burglar_shot_being_chased_by_LAPD_in_Hollywood_streets_(8_June_2022).webm",
+      "size_bytes": 77189971,
+      "sha256": "59bc410a4fab4e45305eee71b8802652ab21890161416504527f38cb6d9fa599",
+      "video": {
+        "codec": "vp9",
+        "width": 1920,
+        "height": 1080,
+        "fps": 29.97002997002997,
+        "duration_s": 363.32,
+        "has_audio": true,
+        "audio_codec": "opus"
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/audio/HollywoodFLPD_TMobile_Burglary_CAM_FrontLeft.mp3",
+      "size_bytes": 972644,
+      "sha256": "432c455e12e2f41adc3a0af2805611d0f53cd66eacd946e698ca19cc403fd202",
+      "audio": {
+        "codec": "mp3float",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 80.81
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/original_videos/HollywoodFLPD_TMobile_Burglary_CAM_BackLeft.mp4",
+      "size_bytes": 6833341,
+      "sha256": "301c31155957fd2b914d74fbc5224ecf7089c5f946ab1ad49fb1e97485239d8f",
+      "video": {
+        "codec": "h264",
+        "width": 640,
+        "height": 360,
+        "fps": 15.0,
+        "duration_s": 77.74,
+        "has_audio": true,
+        "audio_codec": "aac"
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_002/original_videos/HollywoodFLPD_TMobile_Burglary_CAM_FrontLeft.mp4",
+      "size_bytes": 8333043,
+      "sha256": "48d7de31b42842587a2654257cea59e8ac6fc68c40925006db7b86f326c63f78",
+      "video": {
+        "codec": "h264",
+        "width": 640,
+        "height": 360,
+        "fps": 15.0,
+        "duration_s": 80.81,
+        "has_audio": true,
+        "audio_codec": "aac"
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/audio/EnidPD_Crimestoppers_12_15_19.mp3",
+      "size_bytes": 720313,
+      "sha256": "14a33dc432d264290a4a20491512af21820994d9b4316ab5e07a59aba18c6d08",
+      "audio": {
+        "codec": "mp3float",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 59.81
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/original_videos/EnidPD_Crimestoppers_12_15_19.mp4",
+      "size_bytes": 5879518,
+      "sha256": "6e7ae9d1e2bbff43aa37d6040f9b8943eb53b5090824f2ff31c44d7ffb43a869",
+      "video": {
+        "codec": "h264",
+        "width": 854,
+        "height": 480,
+        "fps": 29.97,
+        "duration_s": 59.82,
+        "has_audio": true,
+        "audio_codec": "aac"
+      }
+    },
+    {
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/photographs/EnidPD_Crimestoppers_12_15_19.png",
+      "size_bytes": 40807,
+      "sha256": "6cc2ccfcebcb588705823231acd47697c3cf2d23e75c01d6e43c23991519dcc6"
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_001/camera_01/MEVA_2018-03-10.11-55-00.12-00-00.school.G423.r13.avi",
+      "size_bytes": 74454326,
+      "sha256": "c430c181f5607b40e8f6f2388be4011f99efb2536e902af16476e51c37e335a5",
+      "video": {
+        "codec": "h264",
+        "width": 1920,
+        "height": 1072,
+        "fps": 30.0,
+        "duration_s": 300.07,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_001/camera_02/MEVA_2018-03-10.11-55-07.12-00-07.school.G424.r13.avi",
+      "size_bytes": 90686820,
+      "sha256": "50c0df9d4c598e812265991ca1d1108a1a283f402ecb530f0c9138a0f45baf5a",
+      "video": {
+        "codec": "h264",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30.0,
+        "duration_s": 300.23,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_001/metadata/MEVA-data-license.txt",
+      "size_bytes": 19055,
+      "sha256": "bdeedfb765049c87f92a2450369ad70882fca3371190b2a6b7e560e103c922e8"
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_01/Avenue_train_01.avi",
+      "size_bytes": 14408870,
+      "sha256": "46830f121861aebe9096c7e9f1ba3f7e771eb41fd5d1af2f405a3da3e677d01b",
+      "video": {
+        "codec": "mpeg4",
+        "width": 640,
+        "height": 360,
+        "fps": 25.0,
+        "duration_s": 54.56,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_02/Avenue_test_01.avi",
+      "size_bytes": 15842016,
+      "sha256": "d0b954843725d363944d4a934f7d032d4210f6e9d890d43032d04309e591d720",
+      "video": {
+        "codec": "mpeg4",
+        "width": 640,
+        "height": 360,
+        "fps": 25.0,
+        "duration_s": 57.56,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_02/Avenue_test_02.avi",
+      "size_bytes": 12105444,
+      "sha256": "a1ebd293079bd0bf59b62c85ef5c7a19853a45fe4e1d46661806a433a88c502c",
+      "video": {
+        "codec": "mpeg4",
+        "width": 640,
+        "height": 360,
+        "fps": 25.0,
+        "duration_s": 48.44,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_002/camera_02/Avenue_test_03.avi",
+      "size_bytes": 8368256,
+      "sha256": "8763ec69e6ae5a2ca205fb4bbf3487e446352bdef9d63ab3b7c1626a7d5d3299",
+      "video": {
+        "codec": "mpeg4",
+        "width": 640,
+        "height": 360,
+        "fps": 25.0,
+        "duration_s": 36.92,
+        "has_audio": false,
+        "audio_codec": null
+      }
+    },
+    {
+      "rel_path": "PROTECT/PROTECT_CASE_002/metadata/Avenue_ground_truth_demo.zip",
+      "size_bytes": 931269,
+      "sha256": "60fec1728ec8f73a58aad3aeb5729d70a805a47e0b8eb4bf91ab67ef06386d77"
+    }
+  ]
+}

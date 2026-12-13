@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TRACE-AI PROTECT Visual Boundary Editor</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-base: #0b1220;
+      --surface-panel: #0d172a;
+      --surface-elevated: #13213c;
+      --border-subtle: rgba(148, 163, 184, 0.18);
+      --border-cyan: rgba(56, 189, 248, 0.35);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --accent-polygon: #38bdf8;
+      --accent-tripwire: #f59e0b;
+      --accent-dwell: #a855f7;
+      --status-ok: #10b981;
+      --status-warn: #f59e0b;
+      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-base);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      overflow: hidden;
+    }
+
+    .editor-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      background: linear-gradient(180deg, rgba(13, 23, 42, 0.96) 0%, rgba(11, 18, 32, 0.98) 100%);
+      border: 1px solid var(--border-cyan);
+      border-radius: 10px;
+    }
+
+    .hud-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: rgba(11, 18, 32, 0.88);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      font-size: 12px;
+    }
+
+    .hud-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mode-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      border: 1px solid currentColor;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent-polygon);
+    }
+
+    .mode-badge[data-type="VIRTUAL_TRIPWIRE"] {
+      background: rgba(245, 158, 11, 0.14);
+      color: var(--accent-tripwire);
+    }
+
+    .mode-badge[data-type="DWELL_ZONE"] {
+      background: rgba(168, 85, 247, 0.16);
+      color: var(--accent-dwell);
+    }
+
+    .hud-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .hud-pill strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .hud-status {
+      color: var(--status-ok);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .canvas-stage {
+      position: relative;
+      width: 100%;
+      background: #070d18;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      overflow: hidden;
+      line-height: 0;
+    }
+
+    canvas#boundary-canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      cursor: crosshair;
+      touch-action: none;
+      user-select: none;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    button.tb-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--border-subtle);
+      background: var(--surface-elevated);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    }
+
+    button.tb-btn:hover:not(:disabled) {
+      background: #1b2f54;
+      border-color: var(--border-cyan);
+    }
+
+    button.tb-btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    button.tb-btn:focus-visible {
+      outline: 2px solid var(--accent-polygon);
+      outline-offset: 2px;
+    }
+
+    button.tb-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button.tb-btn.primary {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.6);
+      color: #e0f2fe;
+    }
+
+    button.tb-btn.primary:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.28);
+      border-color: var(--accent-polygon);
+    }
+
+    .hint-text {
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+    }
+  </style>
+</head>
+<body>
+  <div class="editor-shell" role="region" aria-label="PROTECT Visual Boundary Canvas Editor">
+    <div class="hud-bar">
+      <div class="hud-group">
+        <span id="mode-badge" class="mode-badge" data-type="POLYGON_ZONE">POLYGON_ZONE</span>
+        <span class="hud-pill">Dir: <strong id="hud-direction">BOTH</strong></span>
+        <span class="hud-pill">Cam: <strong id="hud-camera">--</strong></span>
+      </div>
+      <div class="hud-group">
+        <span class="hud-pill" aria-label="Live normalized pointer coordinates">
+          XY: <strong id="hud-coords">---, ---</strong>
+        </span>
+        <span class="hud-pill" aria-label="Active vertex count">
+          Pts: <strong id="hud-count">0</strong>
+        </span>
+        <span id="hud-sync" class="hud-status" aria-live="polite">Ready</span>
+      </div>
+    </div>
+
+    <div class="canvas-stage" id="canvas-stage">
+      <canvas
+        id="boundary-canvas"
+        tabindex="0"
+        role="application"
+        aria-label="Interactive normalized 2D boundary drawing canvas. Click to place vertices or drag existing handles."
+      ></canvas>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-actions">
+        <button
+          type="button"
+          id="btn-undo"
+          class="tb-btn"
+          aria-label="Undo last boundary vertex"
+        >Undo Point</button>
+        <button
+          type="button"
+          id="btn-clear"
+          class="tb-btn"
+          aria-label="Clear active boundary drawing"
+        >Clear</button>
+        <button
+          type="button"
+          id="btn-swap"
+          class="tb-btn"
+          aria-label="Swap tripwire endpoints A and B"
+        >Swap A&#8596;B</button>
+        <button
+          type="button"
+          id="btn-apply"
+          class="tb-btn primary"
+          aria-label="Apply active boundary drawing to form"
+        >Apply Drawing to Form</button>
+      </div>
+      <span class="hint-text" id="hint-text">
+        Click to add vertices &middot; Drag handles to adjust &middot; Normalized [0.0, 1.0] 2D plane
+      </span>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      var TYPE_COLORS = {
+        POLYGON_ZONE: "#38bdf8",
+        VIRTUAL_TRIPWIRE: "#f59e0b",
+        DWELL_ZONE: "#a855f7"
+      };
+
+      var canvas = document.getElementById("boundary-canvas");
+      var ctx = canvas.getContext("2d");
+      var stage = document.getElementById("canvas-stage");
+
+      var elModeBadge = document.getElementById("mode-badge");
+      var elHudDir = document.getElementById("hud-direction");
+      var elHudCam = document.getElementById("hud-camera");
+      var elHudCoords = document.getElementById("hud-coords");
+      var elHudCount = document.getElementById("hud-count");
+      var elHudSync = document.getElementById("hud-sync");
+      var elHint = document.getElementById("hint-text");
+
+      var btnUndo = document.getElementById("btn-undo");
+      var btnClear = document.getElementById("btn-clear");
+      var btnSwap = document.getElementById("btn-swap");
+      var btnApply = document.getElementById("btn-apply");
+
+      var state = {
+        cameraId: "",
+        boundaryType: "POLYGON_ZONE",
+        directionMode: "BOTH",
+        dwellThresholdSec: 10.0,
+        highlightId: null,
+        activeGeometry: [],
+        savedBoundaries: [],
+        imageWidth: 640,
+        imageHeight: 360,
+        imageB64: "",
+        bgImage: null,
+        bgImageReady: false,
+        cssWidth: 640,
+        cssHeight: 360,
+        hoverIndex: -1,
+        dragIndex: -1,
+        dragMoved: false,
+        pointerNorm: null,
+        revision: 0,
+        lastServerKey: ""
+      };
+
+      function postToStreamlit(type, extra) {
+        var payload = Object.assign({ isStreamlitMessage: true, type: type }, extra || {});
+        window.parent.postMessage(payload, "*");
+      }
+
+      function setFrameHeight() {
+        var h = Math.ceil(document.documentElement.scrollHeight || document.body.scrollHeight || 480);
+        postToStreamlit("streamlit:setFrameHeight", { height: h });
+      }
+
+      function clamp01(v) {
+        if (!Number.isFinite(v)) return 0.0;
+        if (v < 0.0) return 0.0;
+        if (v > 1.0) return 1.0;
+        return Math.round(v * 1000000) / 1000000;
+      }
+
+      function sanitizePoints(pts, btype) {
+        if (!Array.isArray(pts)) return [];
+        var out = [];
+        for (var i = 0; i < pts.length; i++) {
+          var p = pts[i];
+          if (!Array.isArray(p) || p.length < 2) continue;
+          var x = Number(p[0]);
+          var y = Number(p[1]);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          out.push([clamp01(x), clamp01(y)]);
+        }
+        if (btype === "VIRTUAL_TRIPWIRE" && out.length > 2) {
+          out = out.slice(0, 2);
+        }
+        return out;
+      }
+
+      function validHexColor(raw, fallback) {
+        var s = String(raw || "").trim();
+        return /^#[0-9a-fA-F]{6}$/.test(s) ? s : fallback;
+      }
+
+      function hexToRgba(hex, alpha) {
+        var clean = validHexColor(hex, "#38bdf8").slice(1);
+        var r = parseInt(clean.slice(0, 2), 16);
+        var g = parseInt(clean.slice(2, 4), 16);
+        var b = parseInt(clean.slice(4, 6), 16);
+        return "rgba(" + r + ", " + g + ", " + b + ", " + alpha + ")";
+      }
+
+      // Matches services/protect/boundary_geometry.py:
+      // signed_side decreases along (dy, -dx) in screen coords (x right, y down),
+      // so A_TO_B (+ -> -) normal is (+dy, -dx) / segLen.
+      function computeTripwireNormal(ax, ay, bx, by) {
+        var dx = bx - ax;
+        var dy = by - ay;
+        var segLen = Math.max(1e-6, Math.hypot(dx, dy));
+        return {
+          nx: dy / segLen,
+          ny: -dx / segLen,
+          mx: (ax + bx) * 0.5,
+          my: (ay + by) * 0.5
+        };
+      }
+
+      function emitComponentValue(actionName) {
+        state.revision += 1;
+        var cleanGeom = sanitizePoints(state.activeGeometry, state.boundaryType);
+        state.activeGeometry = cleanGeom;
+        state.lastServerKey = buildServerKey(
+          state.cameraId,
+          state.boundaryType,
+          state.directionMode,
+          cleanGeom
+        );
+        postToStreamlit("streamlit:setComponentValue", {
+          value: {
+            geometry: cleanGeom,
+            boundary_type: state.boundaryType,
+            direction_mode: state.directionMode,
+            camera_id: state.cameraId,
+            action: actionName || "edit",
+            revision: state.revision
+          },
+          dataType: "json"
+        });
+        updateHud(actionName === "apply" ? "Synced to Form" : "Updated");
+      }
+
+      function buildServerKey(camId, btype, dirMode, geom) {
+        return JSON.stringify({
+          c: String(camId || ""),
+          t: String(btype || "POLYGON_ZONE"),
+          d: String(dirMode || "BOTH"),
+          g: sanitizePoints(geom, btype)
+        });
+      }
+
+      function resizeCanvas() {
+        var availW = Math.max(240, Math.floor(stage.clientWidth || 640));
+        var srcW = Math.max(1, Number(state.imageWidth) || 640);
+        var srcH = Math.max(1, Number(state.imageHeight) || 360);
+        if (state.bgImageReady && state.bgImage && state.bgImage.naturalWidth > 0) {
+          srcW = state.bgImage.naturalWidth;
+          srcH = state.bgImage.naturalHeight;
+        }
+        var cssW = availW;
+        var cssH = Math.max(160, Math.round(cssW * (srcH / srcW)));
+        var dpr = window.devicePixelRatio || 1;
+
+        state.cssWidth = cssW;
+        state.cssHeight = cssH;
+        canvas.style.width = cssW + "px";
+        canvas.style.height = cssH + "px";
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        draw();
+        setFrameHeight();
+      }
+
+      function toCanvasPx(pt) {
+        return {
+          x: Number(pt[0]) * state.cssWidth,
+          y: Number(pt[1]) * state.cssHeight
+        };
+      }
+
+      function eventToNormalized(ev) {
+        var rect = canvas.getBoundingClientRect();
+        var scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+        var scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+        var mouseX = (ev.clientX - rect.left) * scaleX;
+        var mouseY = (ev.clientY - rect.top) * scaleY;
+        return [
+          clamp01(mouseX / Math.max(1, canvas.width)),
+          clamp01(mouseY / Math.max(1, canvas.height))
+        ];
+      }
+
+      function eventToCssPx(ev) {
+        var rect = canvas.getBoundingClientRect();
+        return {
+          x: ev.clientX - rect.left,
+          y: ev.clientY - rect.top
+        };
+      }
+
+      function findNearestHandle(cssPt, radiusPx) {
+        var bestIdx = -1;
+        var bestDist = radiusPx;
+        for (var i = 0; i < state.activeGeometry.length; i++) {
+          var p = toCanvasPx(state.activeGeometry[i]);
+          var d = Math.hypot(cssPt.x - p.x, cssPt.y - p.y);
+          if (d <= bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        return bestIdx;
+      }
+
+      function drawLabelPill(text, x, y, strokeHex) {
+        ctx.save();
+        ctx.font = '600 11px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+        var padX = 6;
+        var boxH = 18;
+        var boxW = ctx.measureText(text).width + padX * 2;
+        var bx = Math.max(4, Math.min(state.cssWidth - boxW - 4, x));
+        var by = Math.max(4, Math.min(state.cssHeight - boxH - 4, y - boxH));
+        var r = 4;
+        ctx.fillStyle = "rgba(11, 18, 32, 0.88)";
+        ctx.strokeStyle = strokeHex;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === "function") {
+          ctx.roundRect(bx, by, boxW, boxH, r);
+        } else {
+          ctx.moveTo(bx + r, by);
+          ctx.lineTo(bx + boxW - r, by);
+          ctx.quadraticCurveTo(bx + boxW, by, bx + boxW, by + r);
+          ctx.lineTo(bx + boxW, by + boxH - r);
+          ctx.quadraticCurveTo(bx + boxW, by + boxH, bx + boxW - r, by + boxH);
+          ctx.lineTo(bx + r, by + boxH);
+          ctx.quadraticCurveTo(bx, by + boxH, bx, by + boxH - r);
+          ctx.lineTo(bx, by + r);
+          ctx.quadraticCurveTo(bx, by, bx + r, by);
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f1f5f9";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, bx + padX, by + boxH * 0.5 + 0.5);
+        ctx.restore();
+      }
+
+      function drawArrow(fromX, fromY, toX, toY, color, lineW) {
+        var headLen = 9;
+        var angle = Math.atan2(toY - fromY, toX - fromX);
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = lineW;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(fromX, fromY);
+        ctx.lineTo(toX, toY);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(toX, toY);
+        ctx.lineTo(toX - headLen * Math.cos(angle - Math.PI / 6), toY - headLen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(toX - headLen * Math.cos(angle + Math.PI / 6), toY - headLen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawEndpointTag(label, x, y, color) {
+        ctx.save();
+        ctx.fillStyle = "#0b1220";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(x, y, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#f1f5f9";
+        ctx.font = "700 10px monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, x, y + 0.5);
+        ctx.restore();
+      }
+
+      function drawSavedBoundary(item) {
+        var btype = String(item.boundary_type || "POLYGON_ZONE").toUpperCase();
+        var geom = sanitizePoints(item.geometry, btype);
+        if (!geom.length) return;
+
+        var isEnabled = item.is_enabled !== false && item.is_enabled !== 0;
+        var isHighlighted = Boolean(state.highlightId && item.boundary_id === state.highlightId);
+        var baseColor = validHexColor(item.color_hex, TYPE_COLORS[btype] || "#38bdf8");
+        var strokeColor = isEnabled ? baseColor : "#94a3b8";
+        var lineWidth = isHighlighted ? 3.2 : (isEnabled ? 2.0 : 1.4);
+        var dirMode = String(item.direction_mode || "BOTH").toUpperCase();
+        var name = String(item.name || item.boundary_id || btype);
+        var offSuffix = isEnabled ? "" : " (OFF)";
+
+        ctx.save();
+        if (!isEnabled) {
+          ctx.setLineDash([6, 5]);
+        }
+
+        if (btype === "VIRTUAL_TRIPWIRE" && geom.length >= 2) {
+          var pA = toCanvasPx(geom[0]);
+          var pB = toCanvasPx(geom[1]);
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = lineWidth;
+          ctx.beginPath();
+          ctx.moveTo(pA.x, pA.y);
+          ctx.lineTo(pB.x, pB.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          drawEndpointTag("A", pA.x, pA.y, strokeColor);
+          drawEndpointTag("B", pB.x, pB.y, strokeColor);
+
+          var norm = computeTripwireNormal(pA.x, pA.y, pB.x, pB.y);
+          var arrowLen = 26;
+          if (dirMode === "A_TO_B" || dirMode === "BOTH") {
+            drawArrow(norm.mx, norm.my, norm.mx + norm.nx * arrowLen, norm.my + norm.ny * arrowLen, strokeColor, 2.2);
+          }
+          if (dirMode === "B_TO_A" || dirMode === "BOTH") {
+            drawArrow(norm.mx, norm.my, norm.mx - norm.nx * arrowLen, norm.my - norm.ny * arrowLen, strokeColor, 2.2);
+          }
+
+          drawLabelPill(name + " [" + dirMode + "]" + offSuffix, norm.mx + 10, norm.my - 10, strokeColor);
+          ctx.restore();
+          return;
+        }
+
+        if (geom.length >= 3) {
+          var pxPts = geom.map(toCanvasPx);
+          ctx.beginPath();
+          ctx.moveTo(pxPts[0].x, pxPts[0].y);
+          for (var i = 1; i < pxPts.length; i++) {
+            ctx.lineTo(pxPts[i].x, pxPts[i].y);
+          }
+          ctx.closePath();
+
+          if (isEnabled) {
+            ctx.fillStyle = hexToRgba(strokeColor, isHighlighted ? 0.28 : 0.16);
+            ctx.fill();
+          }
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          for (var j = 0; j < pxPts.length; j++) {
+            ctx.fillStyle = strokeColor;
+            ctx.beginPath();
+            ctx.arc(pxPts[j].x, pxPts[j].y, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          var lblText;
+          if (btype === "DWELL_ZONE") {
+            var dwellSec = Math.round(Number(item.dwell_threshold_sec || 0));
+            lblText = name + " [DWELL >= " + dwellSec + "s]" + offSuffix;
+          } else {
+            lblText = name + " [" + dirMode + "]" + offSuffix;
+          }
+          drawLabelPill(lblText, pxPts[0].x + 6, pxPts[0].y - 6, strokeColor);
+        }
+        ctx.restore();
+      }
+
+      function drawActiveGeometry() {
+        var btype = state.boundaryType;
+        var color = TYPE_COLORS[btype] || "#38bdf8";
+        var geom = state.activeGeometry;
+        if (!geom.length) return;
+
+        var pxPts = geom.map(toCanvasPx);
+        ctx.save();
+
+        if (btype === "VIRTUAL_TRIPWIRE") {
+          if (pxPts.length >= 2) {
+            var pA = pxPts[0];
+            var pB = pxPts[1];
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(pA.x, pA.y);
+            ctx.lineTo(pB.x, pB.y);
+            ctx.stroke();
+
+            var norm = computeTripwireNormal(pA.x, pA.y, pB.x, pB.y);
+            var arrowLen = 30;
+            if (state.directionMode === "A_TO_B" || state.directionMode === "BOTH") {
+              drawArrow(norm.mx, norm.my, norm.mx + norm.nx * arrowLen, norm.my + norm.ny * arrowLen, color, 2.5);
+            }
+            if (state.directionMode === "B_TO_A" || state.directionMode === "BOTH") {
+              drawArrow(norm.mx, norm.my, norm.mx - norm.nx * arrowLen, norm.my - norm.ny * arrowLen, color, 2.5);
+            }
+            drawLabelPill("ACTIVE [" + state.directionMode + "]", norm.mx + 10, norm.my - 10, color);
+          }
+          for (var t = 0; t < pxPts.length; t++) {
+            var isHot = t === state.hoverIndex || t === state.dragIndex;
+            ctx.fillStyle = isHot ? "#ffffff" : "#0b1220";
+            ctx.strokeStyle = color;
+            ctx.lineWidth = isHot ? 3 : 2;
+            ctx.beginPath();
+            ctx.arc(pxPts[t].x, pxPts[t].y, isHot ? 10 : 8.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = isHot ? "#0b1220" : "#f1f5f9";
+            ctx.font = "700 10px monospace";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(t === 0 ? "A" : "B", pxPts[t].x, pxPts[t].y + 0.5);
+          }
+          ctx.restore();
+          return;
+        }
+
+        // POLYGON_ZONE or DWELL_ZONE
+        if (pxPts.length >= 2) {
+          ctx.beginPath();
+          ctx.moveTo(pxPts[0].x, pxPts[0].y);
+          for (var i = 1; i < pxPts.length; i++) {
+            ctx.lineTo(pxPts[i].x, pxPts[i].y);
+          }
+          if (pxPts.length >= 3) {
+            ctx.closePath();
+            ctx.fillStyle = hexToRgba(color, 0.22);
+            ctx.fill();
+          } else {
+            ctx.setLineDash([6, 4]);
+          }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        for (var k = 0; k < pxPts.length; k++) {
+          var activeHandle = k === state.hoverIndex || k === state.dragIndex;
+          ctx.fillStyle = activeHandle ? "#ffffff" : color;
+          ctx.strokeStyle = "#0b1220";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(pxPts[k].x, pxPts[k].y, activeHandle ? 8 : 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = "#f1f5f9";
+          ctx.font = "700 10px monospace";
+          ctx.fillText(String(k + 1), pxPts[k].x + 9, pxPts[k].y - 7);
+        }
+
+        if (pxPts.length >= 3) {
+          var tag =
+            btype === "DWELL_ZONE"
+              ? "ACTIVE [DWELL >= " + Math.round(state.dwellThresholdSec) + "s]"
+              : "ACTIVE [" + state.directionMode + "]";
+          drawLabelPill(tag, pxPts[0].x + 8, pxPts[0].y - 8, color);
+        }
+        ctx.restore();
+      }
+
+      function draw() {
+        var w = state.cssWidth;
+        var h = state.cssHeight;
+        ctx.clearRect(0, 0, w, h);
+
+        ctx.fillStyle = "#0b1220";
+        ctx.fillRect(0, 0, w, h);
+
+        if (state.bgImageReady && state.bgImage) {
+          ctx.drawImage(state.bgImage, 0, 0, w, h);
+        }
+
+        for (var i = 0; i < state.savedBoundaries.length; i++) {
+          drawSavedBoundary(state.savedBoundaries[i]);
+        }
+
+        drawActiveGeometry();
+      }
+
+      function updateHud(syncText) {
+        elModeBadge.setAttribute("data-type", state.boundaryType);
+        elModeBadge.textContent = state.boundaryType;
+        elHudDir.textContent = state.directionMode;
+        elHudCam.textContent = state.cameraId || "UNASSIGNED";
+        elHudCount.textContent = String(state.activeGeometry.length);
+
+        if (state.pointerNorm) {
+          elHudCoords.textContent =
+            state.pointerNorm[0].toFixed(3) + ", " + state.pointerNorm[1].toFixed(3);
+        } else {
+          elHudCoords.textContent = "---, ---";
+        }
+
+        if (syncText) {
+          elHudSync.textContent = syncText;
+        }
+
+        var count = state.activeGeometry.length;
+        btnUndo.disabled = count === 0;
+        btnClear.disabled = count === 0;
+        btnSwap.disabled = state.boundaryType !== "VIRTUAL_TRIPWIRE" || count < 2;
+
+        if (state.boundaryType === "VIRTUAL_TRIPWIRE") {
+          elHint.textContent =
+            count < 2
+              ? "Click A then B to place tripwire endpoints · Drag handles to adjust"
+              : "Tripwire ready (A -> B normal shown) · Drag A/B or Swap A↔B";
+        } else if (state.boundaryType === "DWELL_ZONE") {
+          elHint.textContent =
+            count < 3
+              ? "Click >= 3 vertices for dwell zone (" + count + "/3) · Normalized [0.0, 1.0]"
+              : "Dwell zone ready (" + count + " pts) · Drag handles or right-click handle to remove";
+        } else {
+          elHint.textContent =
+            count < 3
+              ? "Click >= 3 vertices for monitoring polygon (" + count + "/3) · Normalized [0.0, 1.0]"
+              : "Polygon ready (" + count + " pts) · Drag handles or right-click handle to remove";
+        }
+      }
+
+      canvas.addEventListener("pointerdown", function (ev) {
+        if (ev.button === 2) {
+          return;
+        }
+        var cssPt = eventToCssPx(ev);
+        var hitIdx = findNearestHandle(cssPt, 14);
+        if (hitIdx >= 0) {
+          state.dragIndex = hitIdx;
+          state.dragMoved = false;
+          canvas.style.cursor = "grabbing";
+          if (canvas.setPointerCapture) {
+            try {
+              canvas.setPointerCapture(ev.pointerId);
+            } catch (_err) {}
+          }
+          draw();
+          return;
+        }
+
+        var normPt = eventToNormalized(ev);
+        state.pointerNorm = normPt;
+        if (state.boundaryType === "VIRTUAL_TRIPWIRE") {
+          if (state.activeGeometry.length < 2) {
+            state.activeGeometry.push(normPt);
+          } else {
+            state.activeGeometry = [state.activeGeometry[0], normPt];
+          }
+        } else {
+          state.activeGeometry.push(normPt);
+        }
+        draw();
+        emitComponentValue("add_point");
+      });
+
+      canvas.addEventListener("pointermove", function (ev) {
+        var normPt = eventToNormalized(ev);
+        state.pointerNorm = normPt;
+        var cssPt = eventToCssPx(ev);
+
+        if (state.dragIndex >= 0) {
+          state.activeGeometry[state.dragIndex] = normPt;
+          state.dragMoved = true;
+          draw();
+          updateHud("Dragging...");
+          return;
+        }
+
+        var hitIdx = findNearestHandle(cssPt, 14);
+        if (hitIdx !== state.hoverIndex) {
+          state.hoverIndex = hitIdx;
+          canvas.style.cursor = hitIdx >= 0 ? "grab" : "crosshair";
+          draw();
+        }
+        updateHud();
+      });
+
+      canvas.addEventListener("pointerup", function (ev) {
+        if (state.dragIndex >= 0) {
+          var moved = state.dragMoved;
+          state.dragIndex = -1;
+          state.dragMoved = false;
+          canvas.style.cursor = state.hoverIndex >= 0 ? "grab" : "crosshair";
+          if (canvas.releasePointerCapture) {
+            try {
+              canvas.releasePointerCapture(ev.pointerId);
+            } catch (_err) {}
+          }
+          draw();
+          if (moved) {
+            emitComponentValue("drag_vertex");
+          }
+        }
+      });
+
+      canvas.addEventListener("pointerleave", function () {
+        if (state.dragIndex < 0) {
+          state.pointerNorm = null;
+          state.hoverIndex = -1;
+          updateHud();
+          draw();
+        }
+      });
+
+      canvas.addEventListener("contextmenu", function (ev) {
+        ev.preventDefault();
+        if (state.boundaryType === "VIRTUAL_TRIPWIRE") return;
+        var hitIdx = findNearestHandle(eventToCssPx(ev), 14);
+        if (hitIdx >= 0) {
+          state.activeGeometry.splice(hitIdx, 1);
+          state.hoverIndex = -1;
+          draw();
+          emitComponentValue("remove_point");
+        }
+      });
+
+      btnUndo.addEventListener("click", function () {
+        if (!state.activeGeometry.length) return;
+        state.activeGeometry.pop();
+        draw();
+        emitComponentValue("undo");
+      });
+
+      btnClear.addEventListener("click", function () {
+        if (!state.activeGeometry.length) return;
+        state.activeGeometry = [];
+        draw();
+        emitComponentValue("clear");
+      });
+
+      btnSwap.addEventListener("click", function () {
+        if (state.boundaryType !== "VIRTUAL_TRIPWIRE" || state.activeGeometry.length < 2) return;
+        state.activeGeometry = [state.activeGeometry[1], state.activeGeometry[0]];
+        draw();
+        emitComponentValue("swap");
+      });
+
+      btnApply.addEventListener("click", function () {
+        draw();
+        emitComponentValue("apply");
+      });
+
+      function onRender(args) {
+        if (!args || typeof args !== "object") return;
+
+        var incomingCam = String(args.camera_id || "");
+        var incomingType = String(args.boundary_type || "POLYGON_ZONE").toUpperCase();
+        var incomingDir = String(args.direction_mode || "BOTH").toUpperCase();
+        var incomingGeom = sanitizePoints(args.active_geometry || [], incomingType);
+        var serverKey = buildServerKey(incomingCam, incomingType, incomingDir, incomingGeom);
+
+        state.cameraId = incomingCam;
+        state.boundaryType = incomingType;
+        state.directionMode = incomingDir;
+        state.dwellThresholdSec = Number(args.dwell_threshold_sec || 10.0);
+        state.highlightId = args.highlight_id ? String(args.highlight_id) : null;
+        state.savedBoundaries = Array.isArray(args.saved_boundaries) ? args.saved_boundaries : [];
+        state.imageWidth = Math.max(1, Number(args.image_width || 640));
+        state.imageHeight = Math.max(1, Number(args.image_height || 360));
+
+        if (state.dragIndex < 0 && serverKey !== state.lastServerKey) {
+          state.activeGeometry = incomingGeom;
+          state.lastServerKey = serverKey;
+        }
+
+        var nextB64 = String(args.image_b64 || "");
+        if (nextB64 && nextB64 !== state.imageB64) {
+          state.imageB64 = nextB64;
+          state.bgImageReady = false;
+          var img = new Image();
+          img.onload = function () {
+            state.bgImage = img;
+            state.bgImageReady = true;
+            resizeCanvas();
+          };
+          img.src = "data:image/jpeg;base64," + nextB64;
+        } else {
+          resizeCanvas();
+        }
+
+        updateHud("Ready");
+      }
+
+      window.addEventListener("message", function (event) {
+        if (!event || !event.data) return;
+        if (event.data.type === "streamlit:render") {
+          onRender(event.data.args || {});
+        }
+      });
+
+      window.addEventListener("resize", resizeCanvas);
+
+      postToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+      resizeCanvas();
+      updateHud("Ready");
+    })();
+  </script>
+</body>
+</html>

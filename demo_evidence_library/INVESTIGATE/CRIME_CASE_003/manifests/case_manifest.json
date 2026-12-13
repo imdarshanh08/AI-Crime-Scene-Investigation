@@ -1,0 +1,93 @@
+{
+  "case_id": "CRIME_CASE_003",
+  "domain": "INVESTIGATE",
+  "generated_utc": "2026-12-06T16:56:23.986065+00:00",
+  "total_bytes": 8556262,
+  "files": [
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_003",
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/audio/CRIME_CASE_003_DERIVATIVE_16k.wav",
+      "filename": "CRIME_CASE_003_DERIVATIVE_16k.wav",
+      "asset_role": "CONTROLLED_DERIVATIVE",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1914112,
+      "sha256": "5854026689822bec8c3d93745bd74a656d57dae60e8e7c3438f95ddbb3df7364",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_003",
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/audio/EnidPD_Crimestoppers_12_15_19.mp3",
+      "filename": "EnidPD_Crimestoppers_12_15_19.mp3",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 720313,
+      "sha256": "14a33dc432d264290a4a20491512af21820994d9b4316ab5e07a59aba18c6d08",
+      "source_org": "City of Enid Police Dept. (via Internet Archive)",
+      "licence": "Public Municipal Police Appeal",
+      "source_url": "https://archive.org/download/enidok-Crimestoppers_12_15_19/Crimestoppers_12_15_19.mp3"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_003",
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/case_context/INCIDENT_SUMMARY.md",
+      "filename": "INCIDENT_SUMMARY.md",
+      "asset_role": "METADATA_OR_CONTEXT",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 1092,
+      "sha256": "ca73aff35059720170c2ef205c981aa3427adc0dbc1302365e1ab080d72b3e73",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_003",
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/documents/EnidPD_Crimestoppers_Appeal_Summary.txt",
+      "filename": "EnidPD_Crimestoppers_Appeal_Summary.txt",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "CONTROLLED_DERIVATIVE",
+      "size_bytes": 420,
+      "sha256": "bb2b062fefeb1f0e4d8ca09f846d3bf57bc0dcca935515271b2490e2074d7aaa",
+      "source_org": "TRACE-AI Demo Preparation",
+      "licence": "Inherited from source asset",
+      "source_url": "Derived locally from case original"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_003",
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/original_videos/EnidPD_Crimestoppers_12_15_19.mp4",
+      "filename": "EnidPD_Crimestoppers_12_15_19.mp4",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 5879518,
+      "sha256": "6e7ae9d1e2bbff43aa37d6040f9b8943eb53b5090824f2ff31c44d7ffb43a869",
+      "source_org": "City of Enid Police Dept. (via Internet Archive)",
+      "licence": "Public Municipal Police Appeal",
+      "source_url": "https://archive.org/download/enidok-Crimestoppers_12_15_19/Crimestoppers_12_15_19.mp4"
+    },
+    {
+      "domain": "INVESTIGATE",
+      "case_id": "CRIME_CASE_003",
+      "rel_path": "INVESTIGATE/CRIME_CASE_003/photographs/EnidPD_Crimestoppers_12_15_19.png",
+      "filename": "EnidPD_Crimestoppers_12_15_19.png",
+      "asset_role": "ORIGINAL_DOWNLOADED_ASSET",
+      "source_category": "REAL-WORLD CAMERA RECORDING",
+      "size_bytes": 40807,
+      "sha256": "6cc2ccfcebcb588705823231acd47697c3cf2d23e75c01d6e43c23991519dcc6",
+      "source_org": "City of Enid Police Dept. (via Internet Archive)",
+      "licence": "Public Municipal Police Appeal",
+      "source_url": "https://archive.org/download/enidok-Crimestoppers_12_15_19/Crimestoppers_12_15_19.png"
+    }
+  ],
+  "derivation_recipes": {
+    "HOME_CASE_001_crops": [],
+    "HOME_CASE_002_crops": [],
+    "CRIME_CASE_001_cut": null,
+    "CRIME_CASE_002_cut": null,
+    "PROTECT_CASE_002_blackout": null
+  }
+}
